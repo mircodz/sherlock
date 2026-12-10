@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <span>
 #include <string>
@@ -104,21 +105,27 @@ public:
     }
 
     std::uint32_t internType(std::string_view name) {
-        auto [it, inserted] = typeIds_.try_emplace(std::string(name), static_cast<std::uint32_t>(types_.size()));
-        if (inserted) {
-            types_.push_back({internString(name)});
+        if (auto it = typeIds_.find(name); it != typeIds_.end()) {
+            return it->second;
         }
-        return it->second;
+        const auto id = static_cast<std::uint32_t>(types_.size());
+        types_.push_back({internString(name)});
+        typeIds_.emplace(std::string(name), id);
+        return id;
     }
 
     // Identical method-index sequences share one stackId.
     std::uint32_t internStack(std::span<const std::uint32_t> methods) {
-        std::string key(reinterpret_cast<const char*>(methods.data()), methods.size() * sizeof(std::uint32_t));
-        auto [it, inserted] = stackIds_.try_emplace(std::move(key), static_cast<std::uint32_t>(stacks_.size()));
-        if (inserted) {
-            stacks_.emplace_back(methods.begin(), methods.end());
+        const std::string_view key = methods.empty()
+            ? std::string_view{}
+            : std::string_view(reinterpret_cast<const char*>(methods.data()), methods.size() * sizeof(std::uint32_t));
+        if (auto it = stackIds_.find(key); it != stackIds_.end()) {
+            return it->second;
         }
-        return it->second;
+        const auto id = static_cast<std::uint32_t>(stacks_.size());
+        stacks_.emplace_back(methods.begin(), methods.end());
+        stackIds_.emplace(std::string(key), id);
+        return id;
     }
 
     [[nodiscard]] std::size_t methodCount() const { return methods_.size(); }
@@ -127,8 +134,13 @@ public:
 
     // The writer borrows the tables, so this writer must outlive it.
     void writeTo(ContainerWriter& w) const {
+        std::size_t totalFrames = 0;
+        for (const auto& stack : stacks_) {
+            totalFrames += stack.size();
+        }
         std::vector<StackRecord> stackRecords(stacks_.size());
         std::vector<std::uint32_t> pool;
+        pool.reserve(totalFrames);
         for (std::size_t i = 0; i < stacks_.size(); ++i) {
             stackRecords[i] = {static_cast<std::uint32_t>(pool.size()), static_cast<std::uint32_t>(stacks_[i].size())};
             pool.insert(pool.end(), stacks_[i].begin(), stacks_[i].end());
@@ -142,6 +154,14 @@ public:
     }
 
 private:
+    struct StringHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view sv) const noexcept { return std::hash<std::string_view>{}(sv); }
+    };
+
+    template <typename V>
+    using StringMap = std::unordered_map<std::string, V, StringHash, std::equal_to<>>;
+
     MethodRecord record(const MethodDescription& m) {
         return {internModule(m.mvid, m.module), m.token, internString(m.ns), internString(m.type), internString(m.name),
                 internString(m.genericParameters), internString(m.parameters), internString(m.qualifiedParameters),
@@ -152,12 +172,13 @@ private:
         if (text.empty()) {
             return {0, 0};
         }
-        auto [it, inserted] = stringIds_.try_emplace(std::string(text), StringRef{static_cast<std::uint32_t>(strings_.size()),
-                                                                                  static_cast<std::uint32_t>(text.size())});
-        if (inserted) {
-            strings_ += text;
+        if (auto it = stringIds_.find(text); it != stringIds_.end()) {
+            return it->second;
         }
-        return it->second;
+        const StringRef ref{static_cast<std::uint32_t>(strings_.size()), static_cast<std::uint32_t>(text.size())};
+        strings_ += text;
+        stringIds_.emplace(std::string(text), ref);
+        return ref;
     }
 
     // One record per MVID; modules that couldn't be read share an all-zero record per name.
@@ -174,14 +195,14 @@ private:
     }
 
     std::string strings_;
-    std::unordered_map<std::string, StringRef> stringIds_;
+    StringMap<StringRef> stringIds_;
     std::vector<ModuleRecord> modules_;
     std::unordered_map<std::string, std::uint32_t> moduleIds_;
     std::vector<MethodRecord> methods_;
     std::map<std::pair<Mvid, std::uint32_t>, std::uint32_t> methodIds_;
     std::vector<TypeRecord> types_;
-    std::unordered_map<std::string, std::uint32_t> typeIds_;
-    std::unordered_map<std::string, std::uint32_t> stackIds_;
+    StringMap<std::uint32_t> typeIds_;
+    StringMap<std::uint32_t> stackIds_;
     std::vector<std::vector<std::uint32_t>> stacks_;
 };
 
