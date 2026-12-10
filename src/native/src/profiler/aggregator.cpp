@@ -11,7 +11,6 @@
 #include <cstdio>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -192,26 +191,83 @@ std::size_t Aggregator::shardCount() const {
 
 // Reserve initial shard capacity; pending retains its capacity across GCs.
 namespace {
-// Flushes a written file to disk, so a crash right after publishing it can't leave a partial profile.
-bool syncFile(const std::string& path) {
 #ifdef _WIN32
-    HANDLE file = CreateFileA(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        return false;
+bool writeAll(HANDLE file, std::span<const std::byte> data) {
+    while (!data.empty()) {
+        const auto chunk = static_cast<DWORD>(std::min<std::size_t>(data.size(), 1u << 30));
+        DWORD written = 0;
+        if (WriteFile(file, data.data(), chunk, &written, nullptr) == 0 || written == 0) {
+            return false;
+        }
+        data = data.subspan(written);
     }
-    const bool flushed = FlushFileBuffers(file) != 0;
-    CloseHandle(file);
-    return flushed;
+    return true;
+}
 #else
-    const int fd = ::open(path.c_str(), O_WRONLY);
-    if (fd < 0) {
+bool writeAll(int fd, std::span<const std::byte> data) {
+    while (!data.empty()) {
+        const ssize_t n = ::write(fd, data.data(), data.size());
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (n == 0) {
+            return false;
+        }
+        data = data.subspan(static_cast<std::size_t>(n));
+    }
+    return true;
+}
+#endif
+
+// Streams a container to a new private file, buffers small writes, and syncs the same handle before closing.
+bool writeAndSyncFile(const std::string& path, const storage::ContainerWriter& cw) {
+    constexpr std::size_t kBufferSize = 1u << 20;
+    std::vector<std::byte> buffer;
+    buffer.reserve(kBufferSize);
+
+#ifdef _WIN32
+    HANDLE handle = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
         return false;
     }
-    const bool flushed = ::fsync(fd) == 0;
-    ::close(fd);
-    return flushed;
+#else
+    const int handle = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+    if (handle < 0) {
+        return false;
+    }
 #endif
+
+    auto flushBuffer = [&]() -> bool {
+        if (buffer.empty()) {
+            return true;
+        }
+        const bool ok = writeAll(handle, buffer);
+        buffer.clear();
+        return ok;
+    };
+
+    bool ok = cw.writeWith([&](std::span<const std::byte> chunk) -> bool {
+        if (chunk.size() >= kBufferSize) {
+            return flushBuffer() && writeAll(handle, chunk);
+        }
+        if (buffer.size() + chunk.size() > kBufferSize && !flushBuffer()) {
+            return false;
+        }
+        buffer.insert(buffer.end(), chunk.begin(), chunk.end());
+        return true;
+    });
+    ok = ok && flushBuffer();
+#ifdef _WIN32
+    ok = ok && (FlushFileBuffers(handle) != 0);
+    const bool closed = CloseHandle(handle) != 0;
+#else
+    ok = ok && (::fsync(handle) == 0);
+    const bool closed = ::close(handle) == 0;
+#endif
+    return ok && closed;
 }
 
 // Flushes the rename that published a file. Windows' write-through move already did; some POSIX file systems can't
@@ -680,32 +736,7 @@ bool Aggregator::writeSlab(const std::string& path, storage::ProvenanceWriter& p
         path + ".tmp-" + std::to_string(instanceId_) + "-" +
         std::to_string(writeSequence_.fetch_add(1, std::memory_order_relaxed));
 
-#ifndef _WIN32
-    const int fd = ::open(
-        temp.c_str(), O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
-    if (fd < 0) {
-        if (logger_) {
-            logger_->error("could not create private profile output: {}", path);
-        }
-        return false;
-    }
-    ::close(fd);
-#endif
-
-    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-        std::remove(temp.c_str());
-        if (logger_)
-            logger_->error("could not open profile output: {}", path);
-        return false;
-    }
-
-    bool written = cw.writeTo(out);
-    out.flush();
-    written = written && out.good();
-    out.close();
-    written = written && !out.fail() && syncFile(temp);
-    if (!written) {
+    if (!writeAndSyncFile(temp, cw)) {
         std::remove(temp.c_str());
         if (logger_) {
             logger_->error("could not write profile output: {}", path);
