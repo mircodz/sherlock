@@ -129,16 +129,35 @@ public sealed class ProvenanceReader
         {
             throw new InvalidDataException("live objects and their stacks differ in number");
         }
-        for (long i = 0; i < _objectAddresses.Length; i++)
+        ValidateObjects(_objectAddresses, _objectStacks, (uint)Symbols.StackCount);
+    }
+
+    private static unsafe void ValidateObjects(Column<ulong> addresses, Column<uint> stacks, uint stackCount)
+    {
+        long length = addresses.Length;
+        if (length == 0)
         {
-            if (_objectStacks[i] >= Symbols.StackCount)
+            return;
+        }
+        ulong* addrPtr = addresses.Pointer;
+        uint* stackPtr = stacks.Pointer;
+        if (stackPtr[0] >= stackCount)
+        {
+            throw new InvalidDataException("a live object references an unknown stack");
+        }
+        ulong prev = addrPtr[0];
+        for (long i = 1; i < length; i++)
+        {
+            if (stackPtr[i] >= stackCount)
             {
                 throw new InvalidDataException("a live object references an unknown stack");
             }
-            if (i > 0 && _objectAddresses[i] <= _objectAddresses[i - 1])
+            ulong cur = addrPtr[i];
+            if (cur <= prev)
             {
                 throw new InvalidDataException("live object addresses are not strictly sorted");
             }
+            prev = cur;
         }
     }
 

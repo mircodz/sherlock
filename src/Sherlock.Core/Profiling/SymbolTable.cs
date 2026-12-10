@@ -46,52 +46,66 @@ public sealed class SymbolTable
         }
 
         byte[] strings = slab.Blob(SectionType.Strings);
-        ModuleRecord[] modules = Records<ModuleRecord>(slab, SectionType.Modules);
-        MethodRecord[] methodRecords = Records<MethodRecord>(slab, SectionType.Methods);
-        TypeRecord[] typeRecords = Records<TypeRecord>(slab, SectionType.Types);
-        StackRecord[] stacks = Records<StackRecord>(slab, SectionType.Stacks);
-        uint[] stackFrames = Records<uint>(slab, SectionType.StackFrames);
+        Column<ModuleRecord> modules = slab.GetColumn<ModuleRecord>(SectionType.Modules);
+        Column<MethodRecord> methodRecords = slab.GetColumn<MethodRecord>(SectionType.Methods);
+        Column<TypeRecord> typeRecords = slab.GetColumn<TypeRecord>(SectionType.Types);
+        Column<StackRecord> stacks = slab.GetColumn<StackRecord>(SectionType.Stacks);
+        Column<uint> stackFrames = slab.GetColumn<uint>(SectionType.StackFrames);
+
+        ReadOnlySpan<ModuleRecord> moduleSpan = modules.Slice(0, checked((int)modules.Length));
+        ReadOnlySpan<MethodRecord> methodSpan = methodRecords.Slice(0, checked((int)methodRecords.Length));
+        ReadOnlySpan<TypeRecord> typeSpan = typeRecords.Slice(0, checked((int)typeRecords.Length));
+        ReadOnlySpan<StackRecord> stackSpan = stacks.Slice(0, checked((int)stacks.Length));
+        ReadOnlySpan<uint> frameSpan = stackFrames.Slice(0, checked((int)stackFrames.Length));
 
         var text = new Text(strings);
-        string[] moduleNames = modules.Select(module => text.Read(module.Name)).ToArray();
-        var methods = new MethodFrame[methodRecords.Length];
+        var moduleNames = new string[moduleSpan.Length];
+        for (int i = 0; i < moduleSpan.Length; i++)
+        {
+            moduleNames[i] = text.Read(moduleSpan[i].Name);
+        }
+        var methods = new MethodFrame[methodSpan.Length];
         for (int i = 0; i < methods.Length; i++)
         {
-            MethodRecord m = methodRecords[i];
-            if (m.Module >= modules.Length)
+            MethodRecord m = methodSpan[i];
+            if (m.Module >= moduleSpan.Length)
             {
                 throw new InvalidDataException("A method refers to an unknown module.");
             }
-            methods[i] = new MethodFrame(modules[m.Module].Mvid, moduleNames[m.Module], m.Token, text.Read(m.Namespace),
+            methods[i] = new MethodFrame(moduleSpan[(int)m.Module].Mvid, moduleNames[m.Module], m.Token, text.Read(m.Namespace),
                 text.Read(m.Type), text.Read(m.Name), text.Read(m.GenericParameters), text.Read(m.Parameters),
                 text.Read(m.QualifiedParameters), text.Read(m.ReturnType), text.Read(m.QualifiedReturnType), text.Read(m.Problem));
         }
         MethodLabels.Assign(methods);
-        string[] types = typeRecords.Select(type => text.Read(type.Name)).ToArray();
+        var types = new string[typeSpan.Length];
+        for (int i = 0; i < types.Length; i++)
+        {
+            types[i] = text.Read(typeSpan[i].Name);
+        }
 
-        foreach (uint method in stackFrames)
+        foreach (uint method in frameSpan)
         {
             if (method >= methods.Length)
             {
                 throw new InvalidDataException("A stack refers to an unknown method.");
             }
         }
-        var frames = new MethodFrame[stacks.Length][];
-        for (int s = 0; s < stacks.Length; s++)
+        var frames = new MethodFrame[stackSpan.Length][];
+        for (int s = 0; s < stackSpan.Length; s++)
         {
-            StackRecord stack = stacks[s];
+            StackRecord stack = stackSpan[s];
             if (stack.FrameCount > SymbolFormat.MaxStackDepth)
             {
                 throw new InvalidDataException($"A stack is deeper than {SymbolFormat.MaxStackDepth:N0} frames.");
             }
-            if ((ulong)stack.FirstFrame + stack.FrameCount > (ulong)stackFrames.Length)
+            if ((ulong)stack.FirstFrame + stack.FrameCount > (ulong)frameSpan.Length)
             {
                 throw new InvalidDataException("A stack runs past the stack-frame table.");
             }
             frames[s] = new MethodFrame[stack.FrameCount];
             for (int i = 0; i < frames[s].Length; i++)
             {
-                frames[s][i] = methods[stackFrames[stack.FirstFrame + i]];
+                frames[s][i] = methods[frameSpan[(int)(stack.FirstFrame + i)]];
             }
         }
         return new SymbolTable(methods, types, frames);
@@ -100,14 +114,6 @@ public sealed class SymbolTable
     /// <summary>The methods of a stack, root to leaf. Sites and objects on the same stack share the list, and its
     /// instances are shared with <see cref="Methods"/>.</summary>
     public IReadOnlyList<MethodFrame> Stack(uint stackId) => _stacks[stackId];
-
-    private static T[] Records<T>(SlabFile slab, SectionType section) where T : unmanaged
-    {
-        Column<T> column = slab.GetColumn<T>(section);
-        var records = new T[checked((int)column.Length)];
-        column.CopyTo(0, records);
-        return records;
-    }
 
     // Decodes each distinct slice once; names repeat across methods (namespaces, types, parameter lists).
     private sealed class Text(byte[] strings)
