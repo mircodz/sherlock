@@ -102,6 +102,7 @@ internal static unsafe class HeapGraphBuilder
             file.Place(SectionType.GraphTypeIds, sizeof(int), nodes),
             file.Place(SectionType.GraphOffsets, sizeof(long), nodes + 2),
             file.Next); // edges come next; their count is known once the roots are
+        file.Reserve(at.Edges + edges * sizeof(int));
 
         Chunk[] chunks = Chunk.Plan(counted, nodeBases, edgeBases);
         int next = -1;
@@ -372,6 +373,10 @@ internal static unsafe class HeapGraphBuilder
 
         private void FlushNodes()
         {
+            if (_nodes == 0)
+            {
+                return;
+            }
             RandomAccess.Write(file, MemoryMarshal.AsBytes(_addresses.AsSpan(0, _nodes)), at.Addresses + _firstId * sizeof(ulong));
             RandomAccess.Write(file, MemoryMarshal.AsBytes(_sizes.AsSpan(0, _nodes)), at.Sizes + _firstId * sizeof(uint));
             RandomAccess.Write(file, MemoryMarshal.AsBytes(_typeIds.AsSpan(0, _nodes)), at.TypeIds + _firstId * sizeof(int));
@@ -382,6 +387,10 @@ internal static unsafe class HeapGraphBuilder
 
         private void FlushEdges()
         {
+            if (_edgeCount == 0)
+            {
+                return;
+            }
             RandomAccess.Write(file, MemoryMarshal.AsBytes(_edges.AsSpan(0, _edgeCount)), at.Edges + _firstEdge * sizeof(int));
             _firstEdge += _edgeCount;
             _edgeCount = 0;
@@ -433,11 +442,24 @@ internal static unsafe class HeapGraphBuilder
         /// <summary>Maps the finished index for lookups; <paramref name="nodeBases"/> are each segment's first id.</summary>
         public Lookup Open(long[] nodeBases)
         {
-            _map = MemoryMappedFile.CreateFromFile(_file, null, _length, MemoryMappedFileAccess.Read, HandleInheritability.None, leaveOpen: true);
-            _view = _map.CreateViewAccessor(0, _length, MemoryMappedFileAccess.Read);
-            byte* lines = null;
-            _view.SafeMemoryMappedViewHandle.AcquirePointer(ref lines);
-            return new Lookup(_segments, nodeBases, _lineOffsets, lines);
+            MemoryMappedFile? map = null;
+            MemoryMappedViewAccessor? view = null;
+            try
+            {
+                map = MemoryMappedFile.CreateFromFile(_file, null, _length, MemoryMappedFileAccess.Read, HandleInheritability.None, leaveOpen: true);
+                view = map.CreateViewAccessor(0, _length, MemoryMappedFileAccess.Read);
+                byte* lines = null;
+                view.SafeMemoryMappedViewHandle.AcquirePointer(ref lines);
+                _map = map;
+                _view = view;
+                return new Lookup(_segments, nodeBases, _lineOffsets, lines);
+            }
+            catch
+            {
+                view?.Dispose();
+                map?.Dispose();
+                throw;
+            }
         }
 
         public void Dispose()
