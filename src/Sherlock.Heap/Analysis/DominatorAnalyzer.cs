@@ -73,8 +73,12 @@ public sealed unsafe class DominatorAnalyzer(HeapDump dump)
             Semidominators(inbound, reachable, number.Pointer, vertex.Pointer, parent.Pointer, semi.Pointer,
                 ancestor.Pointer, label.Pointer, trail.Pointer, cancellationToken);
         }
+        number.Dispose();
+
         using var idom = new ScratchArray<int>(scratch, reachable);
         ImmediateDominators(reachable, parent.Pointer, semi.Pointer, idom.Pointer, cancellationToken);
+        parent.Dispose();
+        semi.Dispose();
 
         using var retained = new ScratchArray<ulong>(scratch, reachable);
         Retained(graph, reachable, vertex.Pointer, idom.Pointer, retained.Pointer, cancellationToken);
