@@ -146,3 +146,11 @@ TEST(Container, WriteToMatchesFinish) {
     ASSERT_TRUE(w.writeTo(os));
     EXPECT_EQ(os.str(), viaFinish);
 }
+
+TEST(Container, RejectsDuplicateSectionType) {
+    ContainerWriter w(SlabKind::Profile, 1);
+    const std::string a = "a";
+    w.addBytes(SectionType::Strings, asBytes(a));
+    EXPECT_THROW(w.addBytes(SectionType::Strings, asBytes(a)), std::invalid_argument);
+}
+
