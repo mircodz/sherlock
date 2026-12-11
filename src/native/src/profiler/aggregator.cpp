@@ -68,11 +68,16 @@ std::uint64_t siteHash(std::span<const FrameId> frames, ClassID classId) {
     return (h ^ static_cast<std::uint64_t>(classId)) * 1099511628211ull;
 }
 
+bool sameFrames(const std::vector<FrameId>& a, std::span<const FrameId> b) noexcept {
+    return a.size() == b.size() &&
+           (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(FrameId)) == 0);
+}
+
 // The site with exactly these frames and type, or null.
 Aggregator::Site* findSite(Aggregator::SiteMap& sites, std::uint64_t hash, std::span<const FrameId> frames, ClassID classId) {
     auto [first, last] = sites.equal_range(hash);
     for (auto it = first; it != last; ++it) {
-        if (it->second.classId == classId && std::ranges::equal(it->second.frames, frames)) {
+        if (it->second.classId == classId && sameFrames(it->second.frames, frames)) {
             return &it->second;
         }
     }
@@ -285,6 +290,15 @@ void syncParentDirectory([[maybe_unused]] const std::string& path) {
 
 constexpr std::size_t kSitesReserve = 4096;    // distinct allocation stacks per thread
 constexpr std::size_t kPendingReserve = 2048;  // sampled objects awaiting their first GC
+constexpr std::size_t kMaxRetainedScratch = 65536; // release scratch buffers grown by a large/full GC
+
+template <typename T>
+void clearAndTrim(std::vector<T>& v, std::size_t maxRetained = kMaxRetainedScratch) {
+    v.clear();
+    if (v.capacity() > maxRetained) {
+        std::vector<T>().swap(v);
+    }
+}
 } // namespace
 
 Aggregator::Shard& Aggregator::localShard() {
@@ -430,7 +444,7 @@ void Aggregator::endGc() {
                     newSurvivors_.push_back({static_cast<std::uint64_t>(remap(p.addr)), siteIdFor(p.site)});
             }
         }
-        shard->pending.clear();
+        clearAndTrim(shard->pending);
     }
 
     if (correlate_) {
@@ -609,6 +623,10 @@ void Aggregator::endGc() {
         }
         assert(checkCount == liveCount_ && "liveCount_ must match region totals");
 #endif
+        clearAndTrim(windowScratch_);
+        clearAndTrim(mergeOut_);
+        clearAndTrim(newSurvivors_);
+        clearAndTrim(runStarts_);
     }
 
     survivorRanges_.clear();
@@ -637,7 +655,7 @@ void Aggregator::countPendingAsSurvived() {
                 ++liveCount_;
             }
         }
-        shard->pending.clear();
+        clearAndTrim(shard->pending);
     }
     if (correlate_ && !touched.empty()) {
         std::sort(touched.begin(), touched.end());
