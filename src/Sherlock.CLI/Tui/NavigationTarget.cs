@@ -8,8 +8,21 @@ internal enum TypeTab { Instances, Allocations }
 
 internal abstract record NavigationTarget
 {
-    public static NavigationTarget FromLink(object payload) =>
-        payload as NavigationTarget ?? throw new ArgumentException("Unknown explorer navigation target.", nameof(payload));
+    private sealed class LinkBox(NavigationTarget target)
+    {
+        public NavigationTarget Target { get; } = target;
+    }
+
+    /// <summary>Wraps a target in a reference-distinct link payload so hovering one occurrence in a list/tree
+    /// doesn't highlight every other row with an equal value-typed target.</summary>
+    public static object Link(NavigationTarget target) => new LinkBox(target);
+
+    public static NavigationTarget FromLink(object payload) => payload switch
+    {
+        LinkBox box => box.Target,
+        NavigationTarget target => target,
+        _ => throw new ArgumentException("Unknown explorer navigation target.", nameof(payload)),
+    };
 }
 
 internal sealed record ObjTarget(ulong Address, ObjectTab Tab = ObjectTab.Inspect) : NavigationTarget;
