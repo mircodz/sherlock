@@ -121,15 +121,7 @@ internal static class HealthView
             return;
         }
 
-        int high = findings.Count(f => f.Severity == FindingSeverity.High);
-        int warn = findings.Count(f => f.Severity == FindingSeverity.Warning);
-        int info = findings.Count(f => f.Severity == FindingSeverity.Info);
-        var parts = new List<string>(3);
-        if (high > 0) parts.Add($"{high} high");
-        if (warn > 0) parts.Add($"{warn} warn");
-        if (info > 0) parts.Add($"{info} info");
-
-        body.Add(Section($"DIAGNOSIS \u00b7 {string.Join(" \u00b7 ", parts)}"), Constraint.Length(1));
+        body.Add(Section($"DIAGNOSIS \u00b7 {Count(findings.Count, "finding")}"), Constraint.Length(1));
 
         var table = new Table<Finding>
         {
@@ -141,8 +133,7 @@ internal static class HealthView
         };
         table.Columns.AddRange(
         [
-            new TableColumn<Finding>("Severity", Constraint.Length(6), finding => SeverityBadge(finding.Severity)),
-            new TableColumn<Finding>("Title", Constraint.Fill(2), finding => StyledText.Of(Printable.Escape(finding.Title)).Fg(Theme.Current.Foreground)),
+            new TableColumn<Finding>("Title", Constraint.Fill(3), finding => StyledText.Of(Printable.Escape(finding.Title)).Fg(Theme.Current.Foreground)),
             new TableColumn<Finding>("Detail", Constraint.Fill(4), finding => new StyledText(Printable.Escape(finding.Detail), Theme.Current.MutedStyle)),
             new TableColumn<Finding>("Metric", Constraint.Length(11), finding => MetricCell(finding), Justify.Right),
         ]);
@@ -203,13 +194,6 @@ internal static class HealthView
         return View(Invariant($"Finalizers \u00b7 {report.TotalObjects:N0} objects \u00b7 {ByteFormat.Human(report.TotalBytes)}"),
             table, "Enter instances", tabbed: false);
     }
-
-    private static StyledText SeverityBadge(FindingSeverity severity) => severity switch
-    {
-        FindingSeverity.High => StyledText.Of("HIGH").Bold().Fg(Theme.Current.Error),
-        FindingSeverity.Warning => StyledText.Of("WARN").Bold().Fg(Theme.Current.Warning),
-        _ => StyledText.Of("INFO").Bold().Fg(Theme.Current.Accent),
-    };
 
     private static StyledText MetricCell(Finding finding)
     {
