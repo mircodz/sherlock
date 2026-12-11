@@ -86,7 +86,9 @@ internal static class ViewFormatting
 
     /// <summary>What a snapshot holds: "heap", "heap + allocations", or "heap + allocations + whoalloc".</summary>
     public static string SnapshotKind(SnapshotEntry snapshot) =>
-        snapshot.HasCorrelation ? "heap + allocations + whoalloc" : snapshot.HasAllocations ? "heap + allocations" : "heap";
+        snapshot.HasCorrelation ? "heap + allocations + whoalloc" :
+        snapshot.IsSampled ? "heap + sampled allocations" :
+        snapshot.HasAllocations ? "heap + allocations" : "heap";
 
     /// <summary>What a snapshot holds and what it was taken on: "heap + allocations \u00b7 on exit".</summary>
     public static string SnapshotContents(SnapshotEntry snapshot) =>

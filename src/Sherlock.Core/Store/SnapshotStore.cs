@@ -144,7 +144,8 @@ public sealed class SnapshotStore
         string? sourceName = null,
         string? provenanceSource = null,
         bool correlated = false,
-        string? reason = null)
+        string? reason = null,
+        bool sampled = false)
     {
         lock (_lock)
         {
@@ -174,6 +175,7 @@ public sealed class SnapshotStore
                 {
                     Reason = reason,
                     HasCorrelation = correlated,
+                    IsSampled = sampled,
                     ProvenanceSizeBytes = provenanceSource is null ? 0 : new FileInfo(Path.Combine(dir!, "provenance.slab")).Length,
                 };
 

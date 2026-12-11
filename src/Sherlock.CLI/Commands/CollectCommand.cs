@@ -122,7 +122,8 @@ public sealed class CollectCommand : Command<CollectCommand.Settings>
             moveIntoStore: settings.Output is null,
             sourcePid: pid,
             sourceName: sourceName,
-            provenanceSource: provenancePath);
+            provenanceSource: provenancePath,
+            sampled: sampleDuration.HasValue);
 
         Output.Success(console, $"Saved [bold]{entry.Id}[/] [{Palette.Muted}]({ByteSize.Format(entry.TotalSizeBytes)})[/]");
 

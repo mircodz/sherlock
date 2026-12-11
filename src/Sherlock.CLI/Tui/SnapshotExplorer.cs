@@ -94,7 +94,7 @@ public static class SnapshotExplorer
     {
         ObjTarget obj => new Page(Rendering.Addresses.Format(obj.Address), ObjectView.Create(opened, obj.Address, obj.Tab, navigate)),
         TypeTarget type => new Page(Rendering.DisplayNames.Type(type.Type), TypePage(opened, type, navigate)),
-        MethodTarget method => new Page(method.Method.Label, AllocationsView.ForMethod(opened.Snapshot.Allocations, method.Method, navigate)),
+        MethodTarget method => new Page(method.Method.Label, AllocationsView.ForMethod(opened.Snapshot.Allocations, method.Method, navigate, opened.Entry.IsSampled)),
         _ => throw new ArgumentException("Unknown explorer navigation target.", nameof(target)),
     };
 
@@ -110,9 +110,9 @@ public static class SnapshotExplorer
             return tabs.Add("Allocations", AllocationsView.MissingProfile("Allocations"));
         }
         return tabs
-            .Add("Allocations", opened.Background((snapshot, _) => AllocationsView.ByType(snapshot.Allocations, navigate)))
+            .Add("Allocations", opened.Background((snapshot, _) => AllocationsView.ByType(snapshot.Allocations, navigate, entry.IsSampled)))
             .Add("Call tree", opened.Background((snapshot, _) => AllocationsView.Flow(snapshot.Allocations)))
-            .Add("Hot methods", opened.Background((snapshot, _) => AllocationsView.Hot(snapshot.Allocations, navigate)));
+            .Add("Hot methods", opened.Background((snapshot, _) => AllocationsView.Hot(snapshot.Allocations, navigate, entry.IsSampled)));
     }
 
     private static Widget TypePage(OpenedSnapshot opened, TypeTarget target, Action<NavigationTarget> navigate)
