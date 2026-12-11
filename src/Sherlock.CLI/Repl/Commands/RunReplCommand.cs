@@ -41,13 +41,17 @@ public sealed class RunReplCommand : IReplCommand
         {
             Output.Info(context.Console, $"Snapshot trigger [bold]{options.SnapshotOn}[/] armed for [bold]{session.Id}[/].");
         }
-        else if (options.Correlate)
+        else if (options.Mode == RunMode.Correlate)
         {
             Output.Info(context.Console, $"Correlation enabled · use [bold]snapshot[/], then [bold]whoalloc <address>[/].");
         }
-        else if (options.Profile)
+        else if (options.Mode == RunMode.Profile)
         {
             Output.Info(context.Console, $"Allocation profiler attached · artifacts in {session.Dir}.");
+        }
+        else if (options.Mode == RunMode.Sample)
+        {
+            Output.Info(context.Console, $"Allocation sampler attached (~100 KiB EventPipe) · use [bold]snapshot[/] or wait for exit.");
         }
         else
         {

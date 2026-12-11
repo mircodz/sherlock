@@ -24,7 +24,7 @@ public sealed class WhoAllocReplCommand : IReplCommand
         {
             context.Console.MarkupLine(
                 $"[{Palette.Warning}]This snapshot has no allocation provenance.[/] Capture one with " +
-                "[bold]run --correlate -- <app>[/] then [bold]snapshot[/].");
+                "[bold]run --mode correlate -- <app>[/] then [bold]snapshot[/].");
             return ReplResult.Failure;
         }
 

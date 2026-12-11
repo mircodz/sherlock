@@ -202,5 +202,5 @@ internal static class AllocationsView
         flame.ZoomedFrame is null || ReferenceEquals(flame.ZoomedFrame, flame.Root);
 
     public static Widget MissingProfile(string title) =>
-        Message(title, "No allocation profile in this snapshot. Capture one with sl run --profile or --correlate.");
+        Message(title, "No allocation profile in this snapshot. Capture one with sl run --mode sample|profile|correlate.");
 }
