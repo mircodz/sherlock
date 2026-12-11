@@ -44,8 +44,9 @@ public static class SnapshotExplorer
 
         var navigation = new Navigator { BackKey = BackKey };
         OpenedSnapshot? current = null;
+        SnapshotEntry? diffBase = null;
 
-        void Open(SnapshotEntry entry)
+        OpenedSnapshot EnsureOpened(SnapshotEntry entry)
         {
             // Opening the snapshot that's already open keeps what it has analyzed.
             if (current?.Entry.Id != entry.Id)
@@ -54,19 +55,74 @@ public static class SnapshotExplorer
                 current?.Close();
                 current = new OpenedSnapshot(snapshot, entry);
             }
-            OpenedSnapshot opened = current;
+            return current;
+        }
+
+        void Open(SnapshotEntry entry)
+        {
+            OpenedSnapshot opened = EnsureOpened(entry);
             void Navigate(NavigationTarget target) => navigation.Push(Page(opened, target, Navigate));
             navigation.Push(new Page(entry.Id, Workspace(opened, Navigate)));
         }
 
-        Table<LibraryEntry> table = Table(entries, entry => Open(entry.Snapshot), LibraryColumns(entries).ToArray());
-        navigation.Reset(new Page("Snapshots", View("Snapshots", table, "\u2191\u2193 move  \u00b7  Enter open", tabbed: false, canGoBack: false)));
+        void OpenDiff(SnapshotEntry baseline, SnapshotEntry target)
+        {
+            OpenedSnapshot opened = EnsureOpened(target);
+            void Navigate(NavigationTarget nav) => navigation.Push(Page(opened, nav, Navigate));
+            Widget page = opened.Background((targetSnapshot, cancellation) =>
+            {
+                using Snapshot baseSnapshot = store.Open(baseline.Id);
+                List<TypeDiffRow> rows = DiffView.Compute(
+                    baseSnapshot.Heap.GetHistogram(cancellation),
+                    targetSnapshot.Heap.GetHistogram(cancellation));
+                return DiffView.Create(baseline.Id, target.Id, rows, Navigate);
+            });
+            navigation.Push(new Page($"Diff {baseline.Id} \u2192 {target.Id}", page));
+        }
+
+        Table<LibraryEntry> table = Table(entries, entry => Open(entry.Snapshot), LibraryColumns(entries, () => diffBase?.Id).ToArray());
+        var libraryHint = new Label(LibraryHint(null));
+        var libraryRoot = new Stack(Direction.Vertical)
+            .Add(new Panel(table, " Snapshots "), Constraint.Fill())
+            .Add(libraryHint, Constraint.Length(1));
+        navigation.Reset(new Page("Snapshots", libraryRoot));
 
         using var terminal = new AnsiTerminal();
         using var app = new App(terminal);
         app.Root = navigation;
         app.OnUnhandledEvent = input =>
         {
+            if (navigation.Depth == 1 && input is KeyEvent key)
+            {
+                if (key.Key == Key.Escape && diffBase is not null)
+                {
+                    diffBase = null;
+                    libraryHint.Content = LibraryHint(null);
+                    return true;
+                }
+                if (key.IsChar && key.Rune.Value == 'd' && table.SelectedIndex >= 0 && table.SelectedIndex < table.Rows.Count)
+                {
+                    SnapshotEntry selected = table.Rows[table.SelectedIndex].Snapshot;
+                    if (diffBase is null)
+                    {
+                        diffBase = selected;
+                        libraryHint.Content = LibraryHint(diffBase.Id);
+                    }
+                    else if (diffBase.Id == selected.Id)
+                    {
+                        diffBase = null;
+                        libraryHint.Content = LibraryHint(null);
+                    }
+                    else
+                    {
+                        SnapshotEntry baseline = diffBase;
+                        diffBase = null;
+                        libraryHint.Content = LibraryHint(null);
+                        OpenDiff(baseline, selected);
+                    }
+                    return true;
+                }
+            }
             if (!IsQuitKey(input))
             {
                 return false;
@@ -128,9 +184,18 @@ public static class SnapshotExplorer
         return tabs;
     }
 
-    private static IEnumerable<TableColumn<LibraryEntry>> LibraryColumns(IReadOnlyList<LibraryEntry> entries)
+    private static StyledText LibraryHint(string? baseId) => baseId is null
+        ? new StyledText("  \u2191\u2193 move  \u00b7  Enter open  \u00b7  d compare  \u00b7  q quit", Theme.Current.MutedStyle)
+        : StyledText.Of($"  base: {baseId}").Bold().Fg(Theme.Current.Secondary)
+            .Append("  \u00b7  move to target and press d to diff  \u00b7  Esc cancel").Fg(Theme.Current.Muted);
+
+    private static IEnumerable<TableColumn<LibraryEntry>> LibraryColumns(IReadOnlyList<LibraryEntry> entries, Func<string?> diffBaseId)
     {
-        yield return TextColumn<LibraryEntry>("Id", Constraint.Length(5), entry => entry.Snapshot.Id, Theme.Current.Secondary);
+        yield return new TableColumn<LibraryEntry>("Id", Constraint.Length(10), entry =>
+        {
+            StyledText id = StyledText.Of(entry.Snapshot.Id).Fg(Theme.Current.Secondary);
+            return diffBaseId() == entry.Snapshot.Id ? id.Append(" *").Bold().Fg(Theme.Current.Success) : id;
+        });
         yield return new TableColumn<LibraryEntry>("App", Constraint.Fill(2), entry =>
             StyledText.Of(entry.Process.Name is { } name ? Printable.Escape(name) : "?").Fg(Theme.Current.Accent)
                 .Append($" ({entry.Process.Pid})").Fg(Theme.Current.Muted));
