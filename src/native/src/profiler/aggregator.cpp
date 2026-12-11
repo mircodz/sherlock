@@ -390,6 +390,14 @@ bool Aggregator::inLargeObjectHeap(ObjectID addr) const {
     return intervals::inSortedRanges(static_cast<std::uint64_t>(addr), largeObjectRanges_);
 }
 
+std::uint32_t Aggregator::siteIdFor(Site* site) {
+    if (site->liveSiteId == 0) {
+        liveSites_.push_back(site);
+        site->liveSiteId = static_cast<std::uint32_t>(liveSites_.size());
+    }
+    return site->liveSiteId;
+}
+
 void Aggregator::endGc() {
     std::unique_lock correlationLock(correlationMutex_, std::defer_lock);
     if (correlate_) {
@@ -419,7 +427,7 @@ void Aggregator::endGc() {
                 p.site->survived.count += 1;
                 p.site->survived.bytes += p.bytes;
                 if (correlate_)
-                    newSurvivors_.push_back({remap(p.addr), nextObjectId_.fetch_add(1), p.site});
+                    newSurvivors_.push_back({static_cast<std::uint64_t>(remap(p.addr)), siteIdFor(p.site)});
             }
         }
         shard->pending.clear();
@@ -444,43 +452,87 @@ void Aggregator::endGc() {
                 windowEnd = std::max(windowEnd, m.newStart + m.length);
             }
             if (!newSurvivors_.empty()) {
-                windowStart = std::min(windowStart, static_cast<std::uint64_t>(newSurvivors_.front().addr));
-                windowEnd = std::max(windowEnd, static_cast<std::uint64_t>(newSurvivors_.back().addr) + 1);
+                windowStart = std::min(windowStart, newSurvivors_.front().addr);
+                windowEnd = std::max(windowEnd, newSurvivors_.back().addr + 1);
             }
         }
 
-        // [lo, hi) are the only live_ entries that can change.
-        std::size_t lo = static_cast<std::size_t>(
-            std::lower_bound(live_.begin(), live_.end(), windowStart,
-                             [](const LiveEntry& e, std::uint64_t v) { return e.addr < v; }) - live_.begin());
-        std::size_t hi = static_cast<std::size_t>(
-            std::upper_bound(live_.begin(), live_.end(), windowEnd,
-                             [](std::uint64_t v, const LiveEntry& e) { return v < e.addr; }) - live_.begin());
+        // Only regions overlapping [windowStart, windowEnd] can change.
+        auto firstIt = liveRegions_.lower_bound(regionBase(windowStart));
+        auto lastIt = (windowEnd == std::numeric_limits<std::uint64_t>::max())
+            ? liveRegions_.end()
+            : liveRegions_.upper_bound(regionBase(windowEnd));
+
+        std::size_t firstLo = 0;
+        std::size_t lastHi = 0;
+        std::uint64_t lastBase = 0;
+        std::vector<CompactEntry> lastSuffix;
+        std::size_t extractedCount = 0;
 
         // Carry uncondemned objects, remap survivors and drop deaths. Cross-heap moves can
         // reorder addresses; record each descending transition for the subsequent run merge.
         intervals::ForwardCursor cursor(survivorRanges_, moves_, condemnedRanges_);
         windowScratch_.clear();
-        windowScratch_.reserve((hi - lo) + newSurvivors_.size());
         runStarts_.clear();
         std::uint64_t prevAddr = 0;
         bool havePrev = false;
-        for (std::size_t i = lo; i < hi; ++i) {
-            const LiveEntry& e = live_[i];
-            std::uint64_t out;
-            if (!cursor.condemned(e.addr)) {
-                out = e.addr;
-            } else if (cursor.survived(e.addr)) {
-                out = cursor.remap(e.addr);
+
+        if (firstIt != lastIt) {
+            auto lastReg = std::prev(lastIt);
+            if (firstIt->first < windowStart) {
+                const std::uint32_t startOff = regionOffset(windowStart);
+                firstLo = static_cast<std::size_t>(
+                    std::lower_bound(firstIt->second.begin(), firstIt->second.end(), startOff,
+                                     [](const CompactEntry& e, std::uint32_t v) { return e.offset < v; }) -
+                    firstIt->second.begin());
+            }
+            lastBase = lastReg->first;
+            if (windowEnd != std::numeric_limits<std::uint64_t>::max() && lastReg->first == regionBase(windowEnd)) {
+                const std::uint32_t endOff = regionOffset(windowEnd);
+                lastHi = static_cast<std::size_t>(
+                    std::upper_bound(lastReg->second.begin(), lastReg->second.end(), endOff,
+                                     [](std::uint32_t v, const CompactEntry& e) { return v < e.offset; }) -
+                    lastReg->second.begin());
             } else {
-                continue; // dead
+                lastHi = lastReg->second.size();
             }
-            if (!havePrev || out < prevAddr) {
-                runStarts_.push_back(windowScratch_.size()); // new ascending run
+
+            for (auto it = firstIt; it != lastIt; ++it) {
+                const std::uint64_t base = it->first;
+                const auto& vec = it->second;
+                const std::size_t lo = (it == firstIt) ? firstLo : 0;
+                const std::size_t hi = (it == lastReg) ? lastHi : vec.size();
+                extractedCount += (hi - lo);
+                for (std::size_t i = lo; i < hi; ++i) {
+                    const std::uint64_t addr = base + vec[i].offset;
+                    std::uint64_t out;
+                    if (!cursor.condemned(addr)) {
+                        out = addr;
+                    } else if (cursor.survived(addr)) {
+                        out = cursor.remap(addr);
+                    } else {
+                        continue; // dead
+                    }
+                    if (!havePrev || out < prevAddr) {
+                        runStarts_.push_back(windowScratch_.size()); // new ascending run
+                    }
+                    windowScratch_.push_back({out, vec[i].siteId});
+                    prevAddr = out;
+                    havePrev = true;
+                }
             }
-            windowScratch_.push_back({static_cast<ObjectID>(out), e.id, e.site});
-            prevAddr = out;
-            havePrev = true;
+
+            if (lastHi < lastReg->second.size()) {
+                lastSuffix.assign(lastReg->second.begin() + static_cast<std::ptrdiff_t>(lastHi), lastReg->second.end());
+            }
+
+            // Trim boundary prefix and remove all fully consumed regions.
+            auto eraseFrom = firstIt;
+            if (firstLo > 0) {
+                firstIt->second.resize(firstLo);
+                ++eraseFrom;
+            }
+            liveRegions_.erase(eraseFrom, lastIt);
         }
 
         // Merge remapped runs with fresh survivors unless the result is already sorted.
@@ -526,13 +578,36 @@ void Aggregator::endGc() {
                         [](const LiveEntry& a, const LiveEntry& b) { return a.addr == b.addr; }),
             merged->end());
 
-        // Splice at lo, shifting only the suffix; the untouched prefix stays in place.
-        live_.erase(live_.begin() + lo, live_.begin() + hi);
-        live_.insert(live_.begin() + lo, merged->begin(), merged->end());
+        // Write the sorted window back into its 16 MiB regions.
+        for (std::size_t i = 0; i < merged->size();) {
+            const std::uint64_t base = regionBase((*merged)[i].addr);
+            std::size_t j = i + 1;
+            while (j < merged->size() && regionBase((*merged)[j].addr) == base) {
+                ++j;
+            }
+            auto& dst = liveRegions_[base];
+            dst.reserve(dst.size() + (j - i) + (base == lastBase ? lastSuffix.size() : 0));
+            for (std::size_t k = i; k < j; ++k) {
+                dst.push_back({regionOffset((*merged)[k].addr), (*merged)[k].siteId});
+            }
+            i = j;
+        }
+        if (!lastSuffix.empty()) {
+            auto& dst = liveRegions_[lastBase];
+            dst.insert(dst.end(), lastSuffix.begin(), lastSuffix.end());
+        }
+        liveCount_ = liveCount_ - extractedCount + merged->size();
 
 #ifndef NDEBUG
-        assert(std::is_sorted(live_.begin(), live_.end(), byAddr) &&
-               "windowed endGc must leave live_ globally sorted");
+        std::size_t checkCount = 0;
+        for (const auto& [base, vec] : liveRegions_) {
+            assert(!vec.empty() && "empty region must be erased");
+            assert(std::is_sorted(vec.begin(), vec.end(),
+                                  [](const CompactEntry& a, const CompactEntry& b) { return a.offset < b.offset; }) &&
+                   "windowed endGc must leave every region sorted");
+            checkCount += vec.size();
+        }
+        assert(checkCount == liveCount_ && "liveCount_ must match region totals");
 #endif
     }
 
@@ -547,26 +622,36 @@ void Aggregator::countPendingAsSurvived() {
     }
 
     // Uncollected pending objects are still alive at shutdown.
-    std::size_t appended = 0;
+    std::vector<std::uint64_t> touched;
     for (Shard* shard : registeredShards()) {
         std::lock_guard shardLock(shard->mutex);
         for (const Pending& p : shard->pending) {
             p.site->survived.count += 1;
             p.site->survived.bytes += p.bytes;
             if (correlate_) {
-                live_.push_back({p.addr, nextObjectId_.fetch_add(1), p.site});
-                ++appended;
+                const std::uint64_t addr = static_cast<std::uint64_t>(p.addr);
+                const std::uint64_t base = regionBase(addr);
+                auto& dst = liveRegions_[base];
+                touched.push_back(base);
+                dst.push_back({regionOffset(addr), siteIdFor(p.site)});
+                ++liveCount_;
             }
         }
         shard->pending.clear();
     }
-    if (correlate_ && appended > 0) {
-        std::sort(live_.begin(), live_.end(),
-                  [](const LiveEntry& a, const LiveEntry& b) { return a.addr < b.addr; });
-        // Keep one identity per address.
-        live_.erase(std::unique(live_.begin(), live_.end(),
-                                [](const LiveEntry& a, const LiveEntry& b) { return a.addr == b.addr; }),
-                    live_.end());
+    if (correlate_ && !touched.empty()) {
+        std::sort(touched.begin(), touched.end());
+        touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+        for (std::uint64_t base : touched) {
+            auto& vec = liveRegions_[base];
+            const std::size_t before = vec.size();
+            std::sort(vec.begin(), vec.end(),
+                      [](const CompactEntry& a, const CompactEntry& b) { return a.offset < b.offset; });
+            vec.erase(std::unique(vec.begin(), vec.end(),
+                                  [](const CompactEntry& a, const CompactEntry& b) { return a.offset == b.offset; }),
+                      vec.end());
+            liveCount_ -= (before - vec.size());
+        }
     }
 }
 
@@ -598,15 +683,9 @@ Aggregator::SiteMap Aggregator::mergeShards(std::span<Shard* const> shards) {
     return merged;
 }
 
-void Aggregator::captureState(SiteMap& sites, std::vector<LiveEntry>* live) {
+void Aggregator::captureState(SiteMap& sites) {
     std::lock_guard snapshotLock(snapshotMutex_);
     std::vector<Shard*> shards = registeredShards();
-
-    // Correlation updates acquire this lock before shard locks; preserve that order.
-    std::unique_lock correlationLock(correlationMutex_, std::defer_lock);
-    if (live != nullptr) {
-        correlationLock.lock();
-    }
 
     std::vector<std::unique_lock<std::mutex>> shardLocks;
     shardLocks.reserve(shards.size());
@@ -615,9 +694,6 @@ void Aggregator::captureState(SiteMap& sites, std::vector<LiveEntry>* live) {
     }
 
     sites = mergeShards(shards);
-    if (live != nullptr) {
-        *live = live_;
-    }
 }
 
 // The methods of one profile write. Each frame is described once, and the writer keeps methods apart by
@@ -665,30 +741,74 @@ void Aggregator::writeProfile(storage::ProvenanceWriter& pw, ProfileMethods& met
 bool Aggregator::emitCorrelation(const std::string& path) noexcept {
     try {
         SiteMap merged;
-        std::vector<LiveEntry> live;
-        captureState(merged, &live);
+        captureState(merged);
 
         storage::ProvenanceWriter pw;
         ProfileMethods methods(methods_, pw);
         writeProfile(pw, methods, merged);
 
-        // Site frames and class IDs are immutable, so resolve them outside shard locks.
-        std::unordered_map<const Site*, std::uint32_t> siteStack;
-        for (const LiveEntry& lv : live) {
-            auto [it, inserted] = siteStack.try_emplace(lv.site, 0u);
-            if (inserted) {
-                it->second = methods.stack(lv.site->frames);
+        // Resolve each live site's stack outside correlationMutex_ (liveSites_ is append-only and immutable).
+        std::vector<std::uint32_t> siteStack;
+        std::vector<const Site*> sitesSnapshot;
+        for (;;) {
+            {
+                std::lock_guard lock(correlationMutex_);
+                if (siteStack.size() == liveSites_.size()) {
+                    // Stream addresses and stacks directly from liveRegions_ without copying the live set.
+                    storage::ContainerWriter cw(storage::SlabKind::Profile, storage::kProfileVersion);
+                    pw.writeTo(cw);
+                    const std::size_t totalObjects = liveCount_;
+                    if (totalObjects > 0) {
+                        constexpr std::size_t kChunk = 8192; // 64 KiB addresses / 32 KiB stacks
+                        cw.addStream<std::uint64_t>(storage::SectionType::ObjectAddresses, totalObjects,
+                            [this](const storage::ContainerWriter::ChunkSink& sink) {
+                                std::vector<std::uint64_t> buf;
+                                buf.reserve(kChunk);
+                                for (const auto& [base, vec] : liveRegions_) {
+                                    for (const CompactEntry& e : vec) {
+                                        buf.push_back(base + e.offset);
+                                        if (buf.size() == kChunk) {
+                                            if (!sink(std::as_bytes(std::span(buf)))) {
+                                                return false;
+                                            }
+                                            buf.clear();
+                                        }
+                                    }
+                                }
+                                return buf.empty() || sink(std::as_bytes(std::span(buf)));
+                            });
+                        cw.addStream<std::uint32_t>(storage::SectionType::ObjectStacks, totalObjects,
+                            [this, &siteStack](const storage::ContainerWriter::ChunkSink& sink) {
+                                std::vector<std::uint32_t> buf;
+                                buf.reserve(kChunk);
+                                for (const auto& [base, vec] : liveRegions_) {
+                                    for (const CompactEntry& e : vec) {
+                                        buf.push_back(siteStack[e.siteId - 1]);
+                                        if (buf.size() == kChunk) {
+                                            if (!sink(std::as_bytes(std::span(buf)))) {
+                                                return false;
+                                            }
+                                            buf.clear();
+                                        }
+                                    }
+                                }
+                                return buf.empty() || sink(std::as_bytes(std::span(buf)));
+                            });
+                    }
+                    if (!writeSlab(path, cw)) {
+                        return false;
+                    }
+                    if (logger_) {
+                        logger_->trace("wrote provenance ({} stacks, {} live objects) to {}", merged.size(), totalObjects, path);
+                    }
+                    return true;
+                }
+                sitesSnapshot.assign(liveSites_.begin() + static_cast<std::ptrdiff_t>(siteStack.size()), liveSites_.end());
             }
-            pw.addObject(static_cast<std::uint64_t>(lv.addr), it->second);
+            for (const Site* site : sitesSnapshot) {
+                siteStack.push_back(methods.stack(site->frames));
+            }
         }
-
-        if (!writeSlab(path, pw)) {
-            return false;
-        }
-        if (logger_) {
-            logger_->trace("wrote provenance ({} stacks, {} live objects) to {}", merged.size(), live.size(), path);
-        }
-        return true;
     } catch (const std::exception& ex) {
         if (logger_) {
             logger_->error("could not build provenance snapshot: {}", ex.what());
@@ -705,12 +825,14 @@ bool Aggregator::emitCorrelation(const std::string& path) noexcept {
 bool Aggregator::dump(const std::string& path) noexcept {
     try {
         SiteMap merged;
-        captureState(merged, nullptr);
+        captureState(merged);
         storage::ProvenanceWriter pw;
         ProfileMethods methods(methods_, pw);
         writeProfile(pw, methods, merged);
 
-        if (!writeSlab(path, pw)) {
+        storage::ContainerWriter cw(storage::SlabKind::Profile, storage::kProfileVersion);
+        pw.writeTo(cw);
+        if (!writeSlab(path, cw)) {
             return false;
         }
         if (logger_) {
@@ -729,9 +851,7 @@ bool Aggregator::dump(const std::string& path) noexcept {
     return false;
 }
 
-bool Aggregator::writeSlab(const std::string& path, storage::ProvenanceWriter& pw) {
-    storage::ContainerWriter cw(storage::SlabKind::Profile, storage::kProfileVersion);
-    pw.writeTo(cw);
+bool Aggregator::writeSlab(const std::string& path, const storage::ContainerWriter& cw) {
     const std::string temp =
         path + ".tmp-" + std::to_string(instanceId_) + "-" +
         std::to_string(writeSequence_.fetch_add(1, std::memory_order_relaxed));
@@ -778,9 +898,11 @@ const std::string& Aggregator::resolveTypeName(ClassID classId) {
 std::vector<Aggregator::LiveObjectInfo> Aggregator::inspectLiveObjects() const {
     std::lock_guard lock(correlationMutex_);
     std::vector<LiveObjectInfo> out;
-    out.reserve(live_.size());
-    for (const LiveEntry& entry : live_) {
-        out.push_back({static_cast<std::uint64_t>(entry.addr), entry.id});
+    out.reserve(liveCount_);
+    for (const auto& [base, vec] : liveRegions_) {
+        for (const CompactEntry& entry : vec) {
+            out.push_back({base + entry.offset, entry.siteId});
+        }
     }
     return out;
 }
