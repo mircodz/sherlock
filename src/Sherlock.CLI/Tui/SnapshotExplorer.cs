@@ -68,6 +68,10 @@ public static class SnapshotExplorer
 
         void OpenDiff(SnapshotEntry baseline, SnapshotEntry target)
         {
+            if (baseline.CreatedAt > target.CreatedAt)
+            {
+                (baseline, target) = (target, baseline);
+            }
             OpenedSnapshot opened = EnsureOpened(target);
             void Navigate(NavigationTarget nav) => navigation.Push(Page(opened, nav, Navigate));
             bool hasTraffic = baseline.HasAllocations && target.HasAllocations;
