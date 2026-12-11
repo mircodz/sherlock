@@ -15,3 +15,5 @@ internal abstract record NavigationTarget
 internal sealed record ObjTarget(ulong Address, ObjectTab Tab = ObjectTab.Inspect) : NavigationTarget;
 internal sealed record TypeTarget(string Type, TypeTab Tab = TypeTab.Instances) : NavigationTarget;
 internal sealed record MethodTarget(MethodFrame Method) : NavigationTarget;
+internal sealed record DuplicateStringsTarget : NavigationTarget;
+internal sealed record FinalizersTarget : NavigationTarget;

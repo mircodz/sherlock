@@ -95,6 +95,8 @@ public static class SnapshotExplorer
         ObjTarget obj => new Page(Rendering.Addresses.Format(obj.Address), ObjectView.Create(opened, obj.Address, obj.Tab, navigate)),
         TypeTarget type => new Page(Rendering.DisplayNames.Type(type.Type), TypePage(opened, type, navigate)),
         MethodTarget method => new Page(method.Method.Label, AllocationsView.ForMethod(opened.Snapshot.Allocations, method.Method, navigate, opened.Entry.IsSampled)),
+        DuplicateStringsTarget => new Page("Duplicate strings", opened.Background((snapshot, cancellation) => HealthView.DuplicateStrings(snapshot.Heap.DuplicateStrings(100, cancellation)))),
+        FinalizersTarget => new Page("Finalizers", opened.Background((snapshot, cancellation) => HealthView.Finalizers(snapshot.Heap.Finalizers(cancellation), navigate))),
         _ => throw new ArgumentException("Unknown explorer navigation target.", nameof(target)),
     };
 

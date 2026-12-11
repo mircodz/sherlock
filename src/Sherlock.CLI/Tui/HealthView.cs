@@ -65,8 +65,12 @@ internal static class HealthView
             long totalObjectBytes = Math.Max(1, overview.Histogram.Where(stat => stat.TypeName != FreeType).Sum(stat => (long)stat.TotalSize));
             ulong maxTypeBytes = Math.Max(1, topTypes[0].TotalSize);
             body.Add(new Label(StyledText.Empty()), Constraint.Length(1))
-                .Add(Section("TOP TYPES"), Constraint.Length(1))
-                .Add(TopTypesTable(topTypes, totalObjectBytes, maxTypeBytes, navigate), Constraint.Length(topTypes.Count + 1));
+                .Add(Section("TOP TYPES \u00b7 press 2 for all"), Constraint.Length(1));
+            Color[] colors = Sherlock.CLI.Rendering.Theme.ChartColors();
+            for (int i = 0; i < topTypes.Count; i++)
+            {
+                body.Add(new Label(TopTypeRow(topTypes[i], colors[i % colors.Length], totalObjectBytes, maxTypeBytes)), Constraint.Length(1));
+            }
         }
 
         string hint = navigate is not null && overview.Findings is { Count: > 0 }
@@ -152,7 +156,15 @@ internal static class HealthView
         {
             return;
         }
-        if (finding.Address is { } address)
+        if (finding.Category == "duplicate-strings")
+        {
+            navigate(new DuplicateStringsTarget());
+        }
+        else if (finding.Category == "finalizers")
+        {
+            navigate(new FinalizersTarget());
+        }
+        else if (finding.Address is { } address)
         {
             navigate(new ObjTarget(address, ObjectTab.Roots));
         }
@@ -160,6 +172,36 @@ internal static class HealthView
         {
             navigate(new TypeTarget(finding.Type));
         }
+    }
+
+    public static Widget DuplicateStrings(IReadOnlyList<DuplicateString> duplicates)
+    {
+        if (duplicates.Count == 0)
+        {
+            return Message("Duplicate strings", "No duplicate strings found.");
+        }
+        ulong wasted = duplicates.Aggregate(0UL, (sum, d) => sum + d.WastedBytes);
+        Table<DuplicateString> table = Table(duplicates, _ => { },
+            TextColumn<DuplicateString>("Value", Constraint.Fill(4), d => Printable.Escape(TextUtil.Preview(d.Value, 80)), Theme.Current.Accent),
+            CountColumn<DuplicateString>("Copies", d => d.Count),
+            BytesColumn<DuplicateString>("Wasted", d => (long)d.WastedBytes, Theme.Current.Success),
+            BytesColumn<DuplicateString>("Total", d => (long)d.TotalSize, Theme.Current.Foreground));
+        return View($"Duplicate strings \u00b7 {ByteFormat.Human(wasted)} wasted", table, "\u2191\u2193 move", tabbed: false);
+    }
+
+    public static Widget Finalizers(FinalizerReport report, Action<NavigationTarget> navigate)
+    {
+        if (report.ByType.Count == 0)
+        {
+            return Message("Finalizers", "No finalizable objects awaiting finalization.");
+        }
+        Table<FinalizableTypeStat> table = Table(report.ByType, row => navigate(new TypeTarget(row.TypeName)),
+            NameColumn<FinalizableTypeStat>("Type", row => DisplayNames.Type(row.TypeName)),
+            NamespaceColumn<FinalizableTypeStat>(row => DisplayNames.Namespace(row.TypeName)),
+            CountColumn<FinalizableTypeStat>("Count", row => row.Count),
+            BytesColumn<FinalizableTypeStat>("Bytes", row => (long)row.TotalBytes, Theme.Current.Success));
+        return View(Invariant($"Finalizers \u00b7 {report.TotalObjects:N0} objects \u00b7 {ByteFormat.Human(report.TotalBytes)}"),
+            table, "Enter instances", tabbed: false);
     }
 
     private static StyledText SeverityBadge(FindingSeverity severity) => severity switch
@@ -182,43 +224,20 @@ internal static class HealthView
         return StyledText.Empty();
     }
 
-    private static Table<HeapTypeStat> TopTypesTable(
-        IReadOnlyList<HeapTypeStat> types,
-        long totalBytes,
-        ulong maxBytes,
-        Action<NavigationTarget>? navigate)
+    private static StyledText TopTypeRow(HeapTypeStat stat, Color barColor, long totalBytes, ulong maxBytes)
     {
-        Color[] colors = Sherlock.CLI.Rendering.Theme.ChartColors();
-        var indexByType = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (int i = 0; i < types.Count; i++)
-        {
-            indexByType[types[i].TypeName] = i;
-        }
+        string name = TextUtil.Preview(DisplayNames.Type(stat.TypeName), 28).PadRight(28);
+        int filled = Math.Clamp((int)Math.Round((double)stat.TotalSize / maxBytes * MiniBarWidth), 1, MiniBarWidth);
+        string bytes = ByteFormat.Column((long)stat.TotalSize);
+        string pct = $"{100.0 * stat.TotalSize / totalBytes,5:0.0}%";
+        string count = Invariant($"{stat.Count,11:N0} objs");
 
-        var table = new Table<HeapTypeStat>
-        {
-            ShowHeader = false,
-            Striped = false,
-            ShowScrollbar = false,
-            Sortable = false,
-            OnActivate = stat => navigate?.Invoke(new TypeTarget(stat.TypeName)),
-        };
-        table.Columns.AddRange(
-        [
-            NameColumn<HeapTypeStat>("Type", stat => DisplayNames.Type(stat.TypeName), share: 3),
-            new TableColumn<HeapTypeStat>("Bar", Constraint.Length(MiniBarWidth), stat =>
-            {
-                int filled = Math.Clamp((int)Math.Round((double)stat.TotalSize / maxBytes * MiniBarWidth), 1, MiniBarWidth);
-                Color color = colors[indexByType.GetValueOrDefault(stat.TypeName) % colors.Length];
-                return StyledText.Of(new string('\u2588', filled)).Fg(color)
-                    .Append(new string('\u2591', MiniBarWidth - filled)).Fg(Theme.Current.Border);
-            }),
-            BytesColumn<HeapTypeStat>("Size", stat => (long)stat.TotalSize, Theme.Current.Success),
-            PercentColumn<HeapTypeStat>(stat => 100.0 * stat.TotalSize / totalBytes),
-            CountColumn<HeapTypeStat>("Count", stat => stat.Count),
-        ]);
-        table.SetRows(types);
-        return table;
+        return StyledText.Of(name).Fg(Theme.Current.Accent)
+            .Append("  ").Append(new string('\u2588', filled)).Fg(barColor)
+            .Append(new string('\u2591', MiniBarWidth - filled)).Fg(Theme.Current.Border)
+            .Append($"  {bytes}").Fg(Theme.Current.Success)
+            .Append($"  {pct}").Fg(Theme.Current.Muted)
+            .Append($"  {count}").Fg(Theme.Current.Muted);
     }
 
     private static Rule Section(string name) => new(StyledText.Of(name).Bold().Fg(Theme.Current.Info))
