@@ -102,7 +102,7 @@ public static class SnapshotExplorer
     {
         SnapshotEntry entry = opened.Entry;
         Tabs tabs = Views()
-            .Add("Health", opened.Background((snapshot, cancellation) => HealthView.Create(Overview(snapshot, entry, cancellation))))
+            .Add("Health", opened.Background((snapshot, cancellation) => HealthView.Create(Overview(snapshot, entry, cancellation), navigate)))
             .Add("Types", opened.Background((snapshot, cancellation) => TypesView.Create(snapshot.Heap.GetHistogram(cancellation), navigate)))
             .Add("Retention", opened.Background((snapshot, cancellation) => RetentionView.Create(snapshot.Heap.GetDominatorTree(cancellation), navigate)));
         if (!entry.HasAllocations)
@@ -151,7 +151,14 @@ public static class SnapshotExplorer
         DumpInfo info = snapshot.Heap.Info;
         string gc = info.ServerGc ? $"server GC, {info.HeapCount} heaps" : "workstation GC";
         string captured = When(entry) + (entry.Reason is { } reason ? $" \u00b7 on {reason}" : "");
-        return new HeapOverview(entry.Id, snapshot.Heap.GetHistogram(cancellation), snapshot.Heap.Generations, $"{info.ClrFlavor} {info.ClrVersion} \u00b7 {gc}", captured);
+        return new HeapOverview(
+            entry.Id,
+            snapshot.Heap.GetHistogram(cancellation),
+            snapshot.Heap.Generations,
+            $"{info.ClrFlavor} {info.ClrVersion} \u00b7 {gc}",
+            captured,
+            snapshot.Diagnose(cancellation),
+            entry.IsSampled);
     }
 
     /// <summary>Shows what went wrong over the page, such as a snapshot that won't open, instead of ending the explorer.
