@@ -37,7 +37,7 @@ public sealed class Snapshot : IDisposable
     public static Snapshot Open(string path) => Open(path, null, SnapshotStore.CacheDirectory(SnapshotStore.DefaultRoot, path));
 
     internal static Snapshot Open(string path, SnapshotEntry? entry, string cacheDirectory) =>
-        new(HeapDump.Open(path, cacheDirectory), entry);
+        new(HeapDump.Open(path, new HeapDumpOptions { CacheDirectory = cacheDirectory }), entry);
 
     /// <summary>The snapshot's allocation profile, built once; views on several threads share it. Throws
     /// <see cref="InvalidDataException"/> when the profile can't be read.</summary>
