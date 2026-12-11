@@ -58,6 +58,20 @@ internal static class RetentionView
         return View("Retention", tree, "\u2192\u2190 expand  \u00b7  Enter inspect");
     }
 
+    public static Widget ByType(DominatorTree dominators, Action<NavigationTarget> navigate)
+    {
+        IReadOnlyList<DominatorTypeStat> types = dominators.RetainedByType();
+        long total = Math.Max(1, (long)dominators.TotalReachableBytes);
+        Table<DominatorTypeStat> table = Table(types, row => navigate(new TypeTarget(row.TypeName)),
+            NameColumn<DominatorTypeStat>("Type", row => Rendering.DisplayNames.Type(row.TypeName)),
+            NamespaceColumn<DominatorTypeStat>(row => Rendering.DisplayNames.Namespace(row.TypeName)),
+            BytesColumn<DominatorTypeStat>("Retained", row => (long)row.RetainedSize, Theme.Current.Success),
+            PercentColumn<DominatorTypeStat>(row => 100.0 * row.RetainedSize / total),
+            BytesColumn<DominatorTypeStat>("Own", row => (long)row.OwnSize, Theme.Current.Foreground),
+            CountColumn<DominatorTypeStat>("Count", row => row.Count));
+        return View($"Retained types \u00b7 {Count(types.Count, "type")}", table, "Enter instances");
+    }
+
     // An object retains its own size plus what each child retains, so whatever the shown children don't account
     // for is held by the ones left out.
     private static IEnumerable<Row> Children(DominatorTree dominators, Row parent)

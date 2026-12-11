@@ -106,7 +106,8 @@ public static class SnapshotExplorer
         Tabs tabs = Views()
             .Add("Health", opened.Background((snapshot, cancellation) => HealthView.Create(Overview(snapshot, entry, cancellation), navigate)))
             .Add("Types", opened.Background((snapshot, cancellation) => TypesView.Create(snapshot.Heap.GetHistogram(cancellation), navigate)))
-            .Add("Retention", opened.Background((snapshot, cancellation) => RetentionView.Create(snapshot.Heap.GetDominatorTree(cancellation), navigate)));
+            .Add("Retention", opened.Background((snapshot, cancellation) => RetentionView.Create(snapshot.Heap.GetDominatorTree(cancellation), navigate)))
+            .Add("Retained types", opened.Background((snapshot, cancellation) => RetentionView.ByType(snapshot.Heap.GetDominatorTree(cancellation), navigate)));
         if (!entry.HasAllocations)
         {
             return tabs.Add("Allocations", AllocationsView.MissingProfile("Allocations"));
