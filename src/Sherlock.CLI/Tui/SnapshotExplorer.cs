@@ -12,6 +12,7 @@ using Cellar.Text;
 using Cellar.Theming;
 using Cellar.Widgets;
 using Sherlock.Core;
+using Sherlock.Core.Profiling;
 using Sherlock.Core.Store;
 using Sherlock.Heap;
 using static Sherlock.CLI.Tui.ViewFormatting;
@@ -69,15 +70,47 @@ public static class SnapshotExplorer
         {
             OpenedSnapshot opened = EnsureOpened(target);
             void Navigate(NavigationTarget nav) => navigation.Push(Page(opened, nav, Navigate));
-            Widget page = opened.Background((targetSnapshot, cancellation) =>
+            bool hasTraffic = baseline.HasAllocations && target.HasAllocations;
+            Widget heapDiff = opened.Background((targetSnapshot, cancellation) =>
             {
                 using Snapshot baseSnapshot = store.Open(baseline.Id);
                 List<TypeDiffRow> rows = DiffView.Compute(
                     baseSnapshot.Heap.GetHistogram(cancellation),
                     targetSnapshot.Heap.GetHistogram(cancellation));
-                return DiffView.Create(baseline.Id, target.Id, rows, Navigate);
+                return DiffView.Create(baseline.Id, target.Id, rows, Navigate, tabbed: hasTraffic);
             });
-            navigation.Push(new Page($"Diff {baseline.Id} \u2192 {target.Id}", page));
+            if (!hasTraffic)
+            {
+                navigation.Push(new Page($"Diff {baseline.Id} \u2192 {target.Id}", heapDiff));
+                return;
+            }
+
+            bool sampled = baseline.IsSampled || target.IsSampled;
+            var trafficGate = new Lock();
+            AllocationProfile? cachedTraffic = null;
+            AllocationProfile? Traffic(Snapshot targetSnapshot)
+            {
+                lock (trafficGate)
+                {
+                    if (cachedTraffic is not null)
+                    {
+                        return cachedTraffic;
+                    }
+                    using Snapshot baseSnapshot = store.Open(baseline.Id);
+                    if (baseSnapshot.Allocations is not { } baseAlloc || targetSnapshot.Allocations is not { } targetAlloc)
+                    {
+                        return null;
+                    }
+                    return cachedTraffic = AllocationProfile.Diff(baseAlloc, targetAlloc);
+                }
+            }
+
+            Tabs tabs = Views()
+                .Add("Heap \u0394", heapDiff)
+                .Add("Traffic \u0394", opened.Background((snapshot, _) => AllocationsView.ByType(Traffic(snapshot), Navigate, sampled)))
+                .Add("Traffic tree", opened.Background((snapshot, _) => AllocationsView.Flow(Traffic(snapshot))))
+                .Add("Hot methods", opened.Background((snapshot, _) => AllocationsView.Hot(Traffic(snapshot), Navigate, sampled)));
+            navigation.Push(new Page($"Diff {baseline.Id} \u2192 {target.Id}", tabs));
         }
 
         Table<LibraryEntry> table = Table(entries, entry => Open(entry.Snapshot), LibraryColumns(entries, () => diffBase?.Id).ToArray());

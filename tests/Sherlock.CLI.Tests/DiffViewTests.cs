@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using Sherlock.CLI.Tui;
+using Sherlock.Core.Profiling;
 using Sherlock.Heap;
 using Xunit;
 
@@ -43,5 +45,33 @@ public sealed class DiffViewTests
         Assert.Equal(-1_600, rows[2].DeltaBytes);
         Assert.Equal(-40, rows[2].DeltaCount);
         Assert.False(rows[2].IsNew);
+    }
+
+    [Fact]
+    public void AllocationProfileDiffSubtractsMatchingSitesAndKeepsNewOnes()
+    {
+        Guid mvid = Guid.NewGuid();
+        var frameA = new MethodFrame(mvid, "App.dll", 1, "App", "Worker", "Run", "", "()", "()", "void", "void", null);
+        var frameB = new MethodFrame(mvid, "App.dll", 2, "App", "Worker", "Parse", "", "()", "()", "void", "void", null);
+
+        var baseline = new AllocationProfile(
+        [
+            new AllocationSite([frameA], "System.String", AllocBytes: 1_000, AllocCount: 10, SurvivedBytes: 400, SurvivedCount: 4),
+            new AllocationSite([frameA], "App.Steady", AllocBytes: 500, AllocCount: 5, SurvivedBytes: 500, SurvivedCount: 5),
+        ]);
+        var target = new AllocationProfile(
+        [
+            new AllocationSite([frameA], "System.String", AllocBytes: 3_500, AllocCount: 35, SurvivedBytes: 900, SurvivedCount: 9),
+            new AllocationSite([frameA], "App.Steady", AllocBytes: 500, AllocCount: 5, SurvivedBytes: 500, SurvivedCount: 5),
+            new AllocationSite([frameA, frameB], "System.Byte[]", AllocBytes: 8_000, AllocCount: 2, SurvivedBytes: 0, SurvivedCount: 0),
+        ]);
+
+        AllocationProfile diff = AllocationProfile.Diff(baseline, target);
+
+        Assert.Equal(2, diff.Sites.Count);
+        Assert.Equal(10_500, diff.TotalAllocBytes);
+        Assert.Equal(500, diff.TotalSurvivedBytes);
+        Assert.Contains(diff.Sites, s => s.TypeName == "System.String" && s.AllocBytes == 2_500 && s.AllocCount == 25 && s.SurvivedBytes == 500);
+        Assert.Contains(diff.Sites, s => s.TypeName == "System.Byte[]" && s.AllocBytes == 8_000 && s.AllocCount == 2);
     }
 }

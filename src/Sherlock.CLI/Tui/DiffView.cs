@@ -56,7 +56,7 @@ internal static class DiffView
         return rows;
     }
 
-    public static Widget Create(string baseId, string targetId, IReadOnlyList<TypeDiffRow> rows, Action<NavigationTarget> navigate)
+    public static Widget Create(string baseId, string targetId, IReadOnlyList<TypeDiffRow> rows, Action<NavigationTarget> navigate, bool tabbed = false)
     {
         if (rows.Count == 0)
         {
@@ -113,7 +113,7 @@ internal static class DiffView
             .Add(new Padding(new Label(summary), new Thickness(1, 0)), Constraint.Length(1))
             .Add(table, Constraint.Fill());
 
-        return View($"Diff {baseId} \u2192 {targetId}", body, "Enter inspect type in target", tabbed: false);
+        return View($"Diff {baseId} \u2192 {targetId}", body, "Enter inspect type in target", tabbed: tabbed);
     }
 
     private static string SignedBytes(long delta) =>
