@@ -33,7 +33,7 @@ internal sealed record HeapOverview(
 internal static class HealthView
 {
     private const int TopTypesCount = 5;
-    private const int MiniBarWidth = 14;
+    private const int MiniBarWidth = 20;
     private const string FreeType = "Free";
 
     public static Widget Create(HeapOverview overview, Action<NavigationTarget>? navigate = null)
@@ -69,7 +69,7 @@ internal static class HealthView
             Color[] colors = Sherlock.CLI.Rendering.Theme.ChartColors();
             for (int i = 0; i < topTypes.Count; i++)
             {
-                body.Add(new Label(TopTypeRow(topTypes[i], colors[i % colors.Length], totalObjectBytes, maxTypeBytes)), Constraint.Length(1));
+                body.Add(TopTypeRow(topTypes[i], colors[i % colors.Length], totalObjectBytes, maxTypeBytes), Constraint.Length(1));
             }
         }
 
@@ -208,20 +208,21 @@ internal static class HealthView
         return StyledText.Empty();
     }
 
-    private static StyledText TopTypeRow(HeapTypeStat stat, Color barColor, long totalBytes, ulong maxBytes)
+    private static Widget TopTypeRow(HeapTypeStat stat, Color barColor, long totalBytes, ulong maxBytes)
     {
-        string name = TextUtil.Preview(DisplayNames.Type(stat.TypeName), 28).PadRight(28);
         int filled = Math.Clamp((int)Math.Round((double)stat.TotalSize / maxBytes * MiniBarWidth), 1, MiniBarWidth);
-        string bytes = ByteFormat.Column((long)stat.TotalSize);
-        string pct = $"{100.0 * stat.TotalSize / totalBytes,5:0.0}%";
-        string count = Invariant($"{stat.Count,11:N0} objs");
+        StyledText bar = StyledText.Of(new string('\u2588', filled)).Fg(barColor)
+            .Append(new string('\u2591', MiniBarWidth - filled)).Fg(Theme.Current.Border);
+        string bytes = ByteFormat.Column((long)stat.TotalSize).PadLeft(11);
+        string pct = $"{100.0 * stat.TotalSize / totalBytes,6:0.0}%";
+        string count = Invariant($"{stat.Count:N0} objs").PadLeft(16);
 
-        return StyledText.Of(name).Fg(Theme.Current.Accent)
-            .Append("  ").Append(new string('\u2588', filled)).Fg(barColor)
-            .Append(new string('\u2591', MiniBarWidth - filled)).Fg(Theme.Current.Border)
-            .Append($"  {bytes}").Fg(Theme.Current.Success)
-            .Append($"  {pct}").Fg(Theme.Current.Muted)
-            .Append($"  {count}").Fg(Theme.Current.Muted);
+        return new Stack(Direction.Horizontal)
+            .Add(new Label(StyledText.Of(DisplayNames.Type(stat.TypeName)).Fg(Theme.Current.Accent)), Constraint.Fill(3))
+            .Add(new Label(bar), Constraint.Length(MiniBarWidth + 2))
+            .Add(new Label(StyledText.Of(bytes).Fg(Theme.Current.Success)), Constraint.Length(11))
+            .Add(new Label(StyledText.Of(pct).Fg(Theme.Current.Muted)), Constraint.Length(7))
+            .Add(new Label(StyledText.Of(count).Fg(Theme.Current.Muted)), Constraint.Length(16));
     }
 
     private static Rule Section(string name) => new(StyledText.Of(name).Bold().Fg(Theme.Current.Info))
