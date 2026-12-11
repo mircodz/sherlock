@@ -20,13 +20,14 @@ namespace Sherlock.CLI.Tui;
 internal static class AllocationsView
 {
     /// <summary>What the program allocated, by type.</summary>
-    public static Widget ByType(AllocationProfile? profile, Action<NavigationTarget> navigate)
+    public static Widget ByType(AllocationProfile? profile, Action<NavigationTarget> navigate, bool sampled = false)
     {
         if (profile is null)
         {
             return MissingProfile("Allocations");
         }
-        return View("Allocations", TypeTable(profile, name => new TypeTarget(name, TypeTab.Allocations), navigate), "Enter call tree");
+        string title = sampled ? "Allocations \u00b7 sampled (~100 KiB)" : "Allocations";
+        return View(title, TypeTable(profile, name => new TypeTarget(name, TypeTab.Allocations), navigate, sampled), "Enter call tree");
     }
 
     /// <summary>Every allocation's call stack as a flame graph.</summary>
@@ -42,15 +43,16 @@ internal static class AllocationsView
     }
 
     /// <summary>The methods that allocate the most.</summary>
-    public static Widget Hot(AllocationProfile? profile, Action<NavigationTarget> navigate)
+    public static Widget Hot(AllocationProfile? profile, Action<NavigationTarget> navigate, bool sampled = false)
     {
         if (profile is null)
         {
             return MissingProfile("Hot methods");
         }
         IReadOnlyList<AllocationMethodStat> methods = profile.HotMethods();
-        string title = methods.Count > MaxHotMethods ? Invariant($"Hot methods \u00b7 top {MaxHotMethods} of {methods.Count:N0}") : "Hot methods";
-        return View(title, HotTable(methods.Take(MaxHotMethods), profile.TotalAllocBytes, navigate), "Enter open method");
+        string baseTitle = methods.Count > MaxHotMethods ? Invariant($"Hot methods \u00b7 top {MaxHotMethods} of {methods.Count:N0}") : "Hot methods";
+        string title = sampled ? $"{baseTitle} \u00b7 sampled (~100 KiB)" : baseTitle;
+        return View(title, HotTable(methods.Take(MaxHotMethods), profile.TotalAllocBytes, navigate, sampled), "Enter open method");
     }
 
     private const int MaxHotMethods = 200;
@@ -66,7 +68,7 @@ internal static class AllocationsView
             "\u2192\u2190 expand  \u00b7  Enter open method");
     }
 
-    public static Widget ForMethod(AllocationProfile? profile, MethodFrame method, Action<NavigationTarget> navigate)
+    public static Widget ForMethod(AllocationProfile? profile, MethodFrame method, Action<NavigationTarget> navigate, bool sampled = false)
     {
         if (profile is null)
         {
@@ -79,14 +81,18 @@ internal static class AllocationsView
         }
 
         StyledText summary = StyledText.Of(method.Label).Bold().Fg(Theme.Current.Accent)
-            .Append($"   {ByteFormat.Human(through.TotalAllocBytes)} allocated").Fg(Theme.Current.Success)
-            .Append($"   {ByteFormat.Human(through.TotalSurvivedBytes)} survived").Fg(Theme.Current.Foreground)
-            .Append($"   {Count(through.Sites.Sum(s => s.AllocCount), "object")}").Fg(Theme.Current.Muted)
+            .Append($"   {ByteFormat.Human(through.TotalAllocBytes)} allocated").Fg(Theme.Current.Success);
+        if (!sampled)
+        {
+            summary = summary.Append($"   {ByteFormat.Human(through.TotalSurvivedBytes)} survived").Fg(Theme.Current.Foreground);
+        }
+        summary = summary
+            .Append($"   {Count(through.Sites.Sum(s => s.AllocCount), sampled ? "sample" : "object")}").Fg(Theme.Current.Muted)
             .Append($"   \u00b7   {Count(through.Sites.Count, "call path")}").Fg(Theme.Current.Muted)
             .Append($"   \u00b7   {Count(through.ByType().Count, "type")}").Fg(Theme.Current.Muted);
 
         Tabs tabs = Views()
-            .Add("Allocated types", () => View("Allocated types", TypeTable(through, name => new TypeTarget(name), navigate), "Enter instances"))
+            .Add("Allocated types", () => View("Allocated types", TypeTable(through, name => new TypeTarget(name), navigate, sampled), "Enter instances"))
             .Add("Callers", () =>
             {
                 AllocationTreeNode callers = AllocationTreeNode.BuildCallers(profile, [method]);
@@ -99,21 +105,27 @@ internal static class AllocationsView
             .Add(tabs, Constraint.Fill());
     }
 
-    internal static Table<AllocationTypeStat> TypeTable(AllocationProfile profile, Func<string, NavigationTarget> target, Action<NavigationTarget> navigate)
+    internal static Table<AllocationTypeStat> TypeTable(AllocationProfile profile, Func<string, NavigationTarget> target, Action<NavigationTarget> navigate, bool sampled = false)
     {
         long total = Math.Max(1, profile.TotalAllocBytes);
-        return Table(profile.ByType(), row => navigate(target(row.TypeName)),
+        var columns = new List<TableColumn<AllocationTypeStat>>
+        {
             NameColumn<AllocationTypeStat>("Type", row => Rendering.DisplayNames.Type(row.TypeName)),
             NamespaceColumn<AllocationTypeStat>(row => Rendering.DisplayNames.Namespace(row.TypeName)),
             BytesColumn<AllocationTypeStat>("Allocated", row => row.AllocBytes, Theme.Current.Success),
             PercentColumn<AllocationTypeStat>(row => 100.0 * row.AllocBytes / total),
-            BytesColumn<AllocationTypeStat>("Survived GC", row => row.SurvivedBytes, Theme.Current.Foreground),
-            CountColumn<AllocationTypeStat>("Count", row => row.AllocCount),
-            CountColumn<AllocationTypeStat>("Sites", row => row.SiteCount, width: 6));
+        };
+        if (!sampled)
+        {
+            columns.Add(BytesColumn<AllocationTypeStat>("Survived GC", row => row.SurvivedBytes, Theme.Current.Foreground));
+        }
+        columns.Add(CountColumn<AllocationTypeStat>(sampled ? "Samples" : "Count", row => row.AllocCount));
+        columns.Add(CountColumn<AllocationTypeStat>("Sites", row => row.SiteCount, width: 6));
+        return Table(profile.ByType(), row => navigate(target(row.TypeName)), [.. columns]);
     }
 
     /// <summary>The methods that allocate, with each one's share of the <paramref name="total"/> bytes allocated.</summary>
-    internal static Table<AllocationMethodStat> HotTable(IEnumerable<AllocationMethodStat> methods, long total, Action<NavigationTarget> navigate)
+    internal static Table<AllocationMethodStat> HotTable(IEnumerable<AllocationMethodStat> methods, long total, Action<NavigationTarget> navigate, bool sampled = false)
     {
         total = Math.Max(1, total);
         return Table(methods, row => navigate(new MethodTarget(row.Method)),
@@ -122,7 +134,7 @@ internal static class AllocationsView
             BytesColumn<AllocationMethodStat>("Self", row => row.SelfBytes, Theme.Current.Success),
             PercentColumn<AllocationMethodStat>(row => 100.0 * row.SelfBytes / total),
             BytesColumn<AllocationMethodStat>("Inclusive", row => row.InclusiveBytes, Theme.Current.Foreground),
-            CountColumn<AllocationMethodStat>("Count", row => row.AllocCount));
+            CountColumn<AllocationMethodStat>(sampled ? "Samples" : "Count", row => row.AllocCount));
     }
 
     private static Widget CallTree(IEnumerable<AllocationTreeNode> roots, long total, Action<NavigationTarget> navigate)
@@ -202,5 +214,5 @@ internal static class AllocationsView
         flame.ZoomedFrame is null || ReferenceEquals(flame.ZoomedFrame, flame.Root);
 
     public static Widget MissingProfile(string title) =>
-        Message(title, "No allocation profile in this snapshot. Capture one with sl run --profile or --correlate.");
+        Message(title, "No allocation profile in this snapshot. Capture one with sl run --mode sample|profile|correlate.");
 }

@@ -25,9 +25,9 @@ internal static class RetentionView
         var tree = new TreeView<Row>
         {
             RenderLabel = node => node.Value.Holder is { } holder
-                ? StyledText.Of(Rendering.DisplayNames.Type(holder.TypeName)).Fg(Theme.Current.Accent).Underline().Link(new TypeTarget(holder.TypeName))
+                ? StyledText.Of(Rendering.DisplayNames.Type(holder.TypeName)).Fg(Theme.Current.Accent).Underline().Link(NavigationTarget.Link(new TypeTarget(holder.TypeName)))
                     .Append(" ").Fg(Theme.Current.Muted)
-                    .Append($"0x{holder.Address:x}").Fg(Theme.Current.Secondary).Underline().Link(new ObjTarget(holder.Address))
+                    .Append($"0x{holder.Address:x}").Fg(Theme.Current.Secondary).Underline().Link(NavigationTarget.Link(new ObjTarget(holder.Address)))
                 : new StyledText("\u2026 smaller holders", Theme.Current.MutedStyle),
             ShowHeader = true,
             ShowGuides = true,
@@ -56,6 +56,20 @@ internal static class RetentionView
             tree.AddRoot(new Row(holder, holder.RetainedSize), parent => Children(dominators, parent));
         }
         return View("Retention", tree, "\u2192\u2190 expand  \u00b7  Enter inspect");
+    }
+
+    public static Widget ByType(DominatorTree dominators, Action<NavigationTarget> navigate)
+    {
+        IReadOnlyList<DominatorTypeStat> types = dominators.RetainedByType();
+        long total = Math.Max(1, (long)dominators.TotalReachableBytes);
+        Table<DominatorTypeStat> table = Table(types, row => navigate(new TypeTarget(row.TypeName)),
+            NameColumn<DominatorTypeStat>("Type", row => Rendering.DisplayNames.Type(row.TypeName)),
+            NamespaceColumn<DominatorTypeStat>(row => Rendering.DisplayNames.Namespace(row.TypeName)),
+            BytesColumn<DominatorTypeStat>("Retained", row => (long)row.RetainedSize, Theme.Current.Success),
+            PercentColumn<DominatorTypeStat>(row => 100.0 * row.RetainedSize / total),
+            BytesColumn<DominatorTypeStat>("Own", row => (long)row.OwnSize, Theme.Current.Foreground),
+            CountColumn<DominatorTypeStat>("Count", row => row.Count));
+        return View($"Retained types \u00b7 {Count(types.Count, "type")}", table, "Enter instances");
     }
 
     // An object retains its own size plus what each child retains, so whatever the shown children don't account

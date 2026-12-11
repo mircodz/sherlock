@@ -12,7 +12,7 @@ using Spectre.Console;
 
 namespace Sherlock.CLI.Repl.Commands;
 
-/// <summary>Shows the top allocation sites from a <c>run --profile</c> capture: allocated vs survived bytes by method.</summary>
+/// <summary>Shows the top allocation sites from a <c>run --mode sample|profile|correlate</c> capture.</summary>
 public sealed class AllocationsReplCommand : IReplCommand
 {
     private const int DefaultLimit = 25;
@@ -62,7 +62,7 @@ public sealed class AllocationsReplCommand : IReplCommand
                ?? runTarget?.AllocationPath;
         if (path is null)
         {
-            context.Console.MarkupLine($"[{Palette.Warning}]No allocation profile.[/] Pass a path, or run something with [bold]run --profile[/].");
+            context.Console.MarkupLine($"[{Palette.Warning}]No allocation profile.[/] Pass a path, or run something with [bold]run --mode sample[/] or [bold]run --mode profile[/].");
             return ReplResult.Failure;
         }
         if (!File.Exists(path))

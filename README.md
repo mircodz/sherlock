@@ -12,11 +12,18 @@ dotnet tool install -g sherlock-tools
 # Usage
 
 ```text
-sl run --correlate --profile --snapshot-on exit --include-process "MyApp*" -- dotnet run --project MyApp
+# Low-overhead allocation sampling (~100 KiB EventPipe, no native profiler)
+sl run --mode sample --snapshot-on +10s -- dotnet run --project MyApp
+
+# Exact allocations + per-object whoalloc correlation on exit
+sl run --mode correlate --snapshot-on exit --include-process "MyApp*" -- dotnet run --project MyApp
+
+# Attach to a running .NET process, sample allocations for 15s, and dump
+sl collect -p <PID> --sample 15s
 ```
 
 ```text
-sl> run --correlate --profile -- dotnet run --project MyApp
+sl> run --mode correlate -- dotnet run --project MyApp
 sl> snapshot
 sl[s1]> dominators
 sl[s1]> gcroot 0x137e15ac0

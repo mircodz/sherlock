@@ -141,7 +141,7 @@ public sealed class Workspace(SnapshotStore store) : IDisposable
 
         SnapshotEntry entry = Store.AddSnapshot(session, dumpPath, moveIntoStore: true,
             sourcePid: pid, sourceName: (target is { Options.HasProcessFilter: true } ? target.NameFor(pid) : null) ?? ProcessLocator.NameOf(pid) ?? target?.Name,
-            provenanceSource: provenance, correlated: correlated, reason: reason);
+            provenanceSource: provenance, correlated: correlated, reason: reason, sampled: target?.IsSampling == true);
         if (load)
         {
             Load(session, entry);
