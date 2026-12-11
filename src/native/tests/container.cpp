@@ -146,3 +146,27 @@ TEST(Container, WriteToMatchesFinish) {
     ASSERT_TRUE(w.writeTo(os));
     EXPECT_EQ(os.str(), viaFinish);
 }
+
+TEST(Container, RejectsDuplicateSectionType) {
+    ContainerWriter w(SlabKind::Profile, 1);
+    const std::string a = "a";
+    w.addBytes(SectionType::Strings, asBytes(a));
+    EXPECT_THROW(w.addBytes(SectionType::Strings, asBytes(a)), std::invalid_argument);
+}
+
+TEST(Container, StreamedSectionMatchesBuffered) {
+    const std::vector<std::uint64_t> values = {10, 20, 30, 40, 50};
+    ContainerWriter buffered(SlabKind::Profile, 1);
+    buffered.addRecords<std::uint64_t>(SectionType::ObjectAddresses, values);
+
+    ContainerWriter streamed(SlabKind::Profile, 1);
+    streamed.addStream<std::uint64_t>(SectionType::ObjectAddresses, values.size(), [&](const ContainerWriter::ChunkSink& sink) {
+        return sink(std::as_bytes(std::span(values).first(2))) && sink(std::as_bytes(std::span(values).subspan(2)));
+    });
+
+    std::ostringstream os;
+    ASSERT_TRUE(streamed.writeTo(os));
+    EXPECT_EQ(os.str(), buffered.finish());
+    EXPECT_EQ(streamed.finish(), buffered.finish());
+}
+

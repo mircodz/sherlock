@@ -130,6 +130,10 @@ internal static unsafe class StringDuplicates
             long end = Math.Min(count, (w + 1) * share);
             for (long i = w * share; i < end; i++)
             {
+                if ((i & 0xffff) == 0)
+                {
+                    stop.ThrowIfCancellationRequested();
+                }
                 mine[records[i].High >> 56]++;
             }
         }, cancellationToken);
@@ -148,13 +152,39 @@ internal static unsafe class StringDuplicates
         }
         starts[Buckets] = at;
 
+        const int bufferSlots = 64; // 2 KiB per bucket (512 KiB per worker) to turn random 32-byte scatter into burst copies
         HeapWalk.Run(workers, (w, stop) =>
         {
             long[] cursor = cursors[w];
+            var buffer = new Record[Buckets * bufferSlots];
+            var fill = new int[Buckets];
             long end = Math.Min(count, (w + 1) * share);
             for (long i = w * share; i < end; i++)
             {
-                bucketed[cursor[records[i].High >> 56]++] = records[i];
+                if ((i & 0xffff) == 0)
+                {
+                    stop.ThrowIfCancellationRequested();
+                }
+                Record r = records[i];
+                int b = (int)(r.High >> 56);
+                int pos = fill[b];
+                buffer[b * bufferSlots + pos] = r;
+                if (++pos == bufferSlots)
+                {
+                    buffer.AsSpan(b * bufferSlots, bufferSlots).CopyTo(new Span<Record>(bucketed + cursor[b], bufferSlots));
+                    cursor[b] += bufferSlots;
+                    pos = 0;
+                }
+                fill[b] = pos;
+            }
+            for (int b = 0; b < Buckets; b++)
+            {
+                int n = fill[b];
+                if (n > 0)
+                {
+                    buffer.AsSpan(b * bufferSlots, n).CopyTo(new Span<Record>(bucketed + cursor[b], n));
+                    cursor[b] += n;
+                }
             }
         }, cancellationToken);
         return starts;

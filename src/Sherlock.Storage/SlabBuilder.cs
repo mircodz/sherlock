@@ -42,11 +42,26 @@ public sealed unsafe class SlabBuilder : IDisposable
         {
             throw new InvalidOperationException("Sections can't be placed once the slab is mapped.");
         }
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(recordSize);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if (_sections.Exists(section => section.Type == type))
+        {
+            throw new InvalidOperationException($"Section {type} was already placed.");
+        }
         long offset = Next;
         long length = checked(recordSize * count);
         _sections.Add((type, (uint)recordSize, offset, length));
         Next = Align(offset + length);
         return offset;
+    }
+
+    /// <summary>Pre-sizes the file so concurrent positional writes don't contend on extending it.</summary>
+    public void Reserve(long length)
+    {
+        if (length > _stream.Length)
+        {
+            _stream.SetLength(length);
+        }
     }
 
     public void Write(ReadOnlySpan<byte> bytes, long offset) => RandomAccess.Write(Handle, bytes, offset);
@@ -60,11 +75,24 @@ public sealed unsafe class SlabBuilder : IDisposable
         }
         long length = Math.Max(End, 1);
         _stream.SetLength(length);
-        _map = MemoryMappedFile.CreateFromFile(_stream, null, length, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: true);
-        _view = _map.CreateViewAccessor(0, length, MemoryMappedFileAccess.ReadWrite);
-        byte* pointer = null;
-        _view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
-        return pointer;
+        MemoryMappedFile? map = null;
+        MemoryMappedViewAccessor? view = null;
+        try
+        {
+            map = MemoryMappedFile.CreateFromFile(_stream, null, length, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: true);
+            view = map.CreateViewAccessor(0, length, MemoryMappedFileAccess.ReadWrite);
+            byte* pointer = null;
+            view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
+            _map = map;
+            _view = view;
+            return pointer;
+        }
+        catch
+        {
+            view?.Dispose();
+            map?.Dispose();
+            throw;
+        }
     }
 
     public void Commit(SlabKind kind, uint version)
@@ -72,10 +100,6 @@ public sealed unsafe class SlabBuilder : IDisposable
         if (_sections.Count != _sectionCount)
         {
             throw new InvalidOperationException($"The slab placed {_sections.Count} sections, not {_sectionCount}.");
-        }
-        if (_view is not null)
-        {
-            _view.Flush();
         }
         Unmap();
         var header = new byte[ContainerFormat.HeaderSize + _sectionCount * ContainerFormat.SectionEntrySize];
@@ -106,7 +130,9 @@ public sealed unsafe class SlabBuilder : IDisposable
         _stream.Dispose();
         if (!_committed)
         {
-            try { File.Delete(_temp); } catch (IOException) { } // best effort
+            try { File.Delete(_temp); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 

@@ -7,12 +7,21 @@ using Sherlock.Heap.Analysis;
 
 namespace Sherlock.Heap;
 
+/// <summary>Options for opening a <see cref="HeapDump"/>.</summary>
+public sealed class HeapDumpOptions
+{
+    /// <summary>Directory for persistent analysis caches (heap graph, inbound index, dominator tree) and scratch files.
+    /// When null, a temporary directory is created and removed when the dump is disposed.</summary>
+    public string? CacheDirectory { get; init; }
+}
+
 /// <summary>An opened dump's managed heap. Queries may run on several threads at once: each cached analysis is
 /// computed once, and concurrent callers wait for it.</summary>
 public sealed class HeapDump : IDisposable
 {
     private readonly DataTarget _dataTarget;
     private readonly HeapGraphProvider _heapGraph;
+    private readonly bool _ownsCacheDirectory;
     private readonly Once<DumpInfo> _info = new();
     private readonly Once<IReadOnlyList<ModuleInfo>> _modules = new();
     private readonly Once<IReadOnlyList<SegmentInfo>> _segments = new();
@@ -26,10 +35,11 @@ public sealed class HeapDump : IDisposable
     private readonly Once<FinalizerReport> _finalizers = new();
     private bool _disposed;
 
-    private HeapDump(string path, DataTarget dataTarget, ClrInfo clrInfo, ClrRuntime runtime, string cacheDirectory)
+    private HeapDump(string path, DataTarget dataTarget, ClrInfo clrInfo, ClrRuntime runtime, string cacheDirectory, bool ownsCacheDirectory)
     {
         DumpPath = path;
         CacheDirectory = cacheDirectory;
+        _ownsCacheDirectory = ownsCacheDirectory;
         _dataTarget = dataTarget;
         ClrInfo = clrInfo;
         Runtime = runtime;
@@ -46,13 +56,16 @@ public sealed class HeapDump : IDisposable
     internal DataTarget DataTarget => _dataTarget;
     internal ClrInfo ClrInfo { get; }
 
-    public static HeapDump Open(string path, string cacheDirectory)
+    public static HeapDump Open(string path, HeapDumpOptions? options = null)
     {
         if (!File.Exists(path))
         {
             throw new FileNotFoundException("Dump file not found.", path);
         }
 
+        string? configured = options?.CacheDirectory;
+        bool ownsCache = string.IsNullOrWhiteSpace(configured);
+        string? cacheDirectory = ownsCache ? null : Path.GetFullPath(configured!);
         DataTarget? dataTarget = null;
         try
         {
@@ -63,11 +76,20 @@ public sealed class HeapDump : IDisposable
                 throw new DumpAnalysisException("No .NET runtime was found in this dump. Sherlock analyzes managed CLR dumps.");
             }
             ClrInfo clrInfo = dataTarget.ClrVersions[0];
-            return new HeapDump(path, dataTarget, clrInfo, clrInfo.CreateRuntime(), cacheDirectory);
+            ClrRuntime runtime = clrInfo.CreateRuntime();
+            if (ownsCache)
+            {
+                cacheDirectory = CreateTempCacheDirectory();
+            }
+            return new HeapDump(path, dataTarget, clrInfo, runtime, cacheDirectory!, ownsCache);
         }
         catch
         {
             dataTarget?.Dispose();
+            if (ownsCache && cacheDirectory is not null)
+            {
+                TryDeleteDirectory(cacheDirectory);
+            }
             throw;
         }
     }
@@ -194,5 +216,26 @@ public sealed class HeapDump : IDisposable
         _dumpHeap.Value?.Dispose();
         Runtime.Dispose();
         _dataTarget.Dispose();
+        if (_ownsCacheDirectory)
+        {
+            TryDeleteDirectory(CacheDirectory);
+        }
+    }
+
+    private static string CreateTempCacheDirectory()
+    {
+        string path = Directory.CreateTempSubdirectory("sherlock-heap-").FullName;
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        return path;
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try { Directory.Delete(path, recursive: true); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 }

@@ -3,10 +3,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ostream>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -113,55 +115,122 @@ public:
         owned_.push_back(std::move(owned));
     }
 
+    using ChunkSink = std::function<bool(std::span<const std::byte>)>;
+    using StreamFn = std::function<bool(const ChunkSink&)>;
+
+    // Streams `count` fixed-width records directly to the writer's sink without materializing a contiguous array.
+    // The callback must emit exactly `count * sizeof(T)` bytes.
+    template <typename T>
+    void addStream(SectionType type, std::size_t count, StreamFn emit) {
+        static_assert(std::is_trivially_copyable_v<T>, "record type must be trivially copyable");
+        addStreamBytes(type, static_cast<std::uint32_t>(sizeof(T)), count * sizeof(T), std::move(emit));
+    }
+
     // Materializes the whole file; use writeTo for large containers.
     [[nodiscard]] std::string finish() const {
-        std::string out = headerAndTable();
+        const std::vector<std::size_t> offsets = layout();
+        std::string out = headerAndTable(offsets);
         for (std::size_t i = 0; i < sections_.size(); ++i) {
-            out.resize(offsetOf(i), '\0');
-            out.append(reinterpret_cast<const char*>(sections_[i].data.data()), sections_[i].data.size());
+            out.resize(offsets[i], '\0');
+            if (sections_[i].emit) {
+                const std::size_t before = out.size();
+                if (!sections_[i].emit([&out](std::span<const std::byte> chunk) {
+                        out.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
+                        return true;
+                    }) ||
+                    out.size() - before != sections_[i].length) {
+                    throw std::runtime_error("streamed section wrote unexpected byte count");
+                }
+            } else {
+                out.append(reinterpret_cast<const char*>(sections_[i].data.data()), sections_[i].data.size());
+            }
         }
         return out;
     }
 
-    // Byte-identical to finish(), without another full-file buffer. Returns stream success.
-    bool writeTo(std::ostream& os) const {
-        const std::string head = headerAndTable();
-        os.write(head.data(), static_cast<std::streamsize>(head.size()));
+    // Streams the container to a sink `bool(std::span<const std::byte>)`, without another full-file buffer.
+    template <typename Sink>
+    bool writeWith(Sink&& write) const {
+        const std::vector<std::size_t> offsets = layout();
+        const std::string head = headerAndTable(offsets);
+        if (!write(std::as_bytes(std::span(head)))) {
+            return false;
+        }
         std::size_t pos = head.size();
-        static constexpr char kZeros[256] = {};
+        static constexpr std::byte kZeros[256] = {};
         for (std::size_t i = 0; i < sections_.size(); ++i) {
-            for (std::size_t gap = offsetOf(i) - pos; gap > 0;) {
+            for (std::size_t gap = offsets[i] - pos; gap > 0;) {
                 const std::size_t n = gap < sizeof(kZeros) ? gap : sizeof(kZeros);
-                os.write(kZeros, static_cast<std::streamsize>(n));
+                if (!write(std::span(kZeros, n))) {
+                    return false;
+                }
                 gap -= n;
             }
-            os.write(reinterpret_cast<const char*>(sections_[i].data.data()), static_cast<std::streamsize>(sections_[i].data.size()));
-            pos = offsetOf(i) + sections_[i].data.size();
+            if (sections_[i].emit) {
+                std::size_t emitted = 0;
+                ChunkSink sink = [&](std::span<const std::byte> chunk) {
+                    emitted += chunk.size();
+                    return write(chunk);
+                };
+                if (!sections_[i].emit(sink) || emitted != sections_[i].length) {
+                    return false;
+                }
+            } else if (!sections_[i].data.empty() && !write(sections_[i].data)) {
+                return false;
+            }
+            pos = offsets[i] + sections_[i].length;
         }
-        return static_cast<bool>(os);
+        return true;
+    }
+
+    // Byte-identical to finish(), without another full-file buffer. Returns stream success.
+    bool writeTo(std::ostream& os) const {
+        return writeWith([&os](std::span<const std::byte> chunk) {
+            os.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+            return static_cast<bool>(os);
+        });
     }
 
 private:
     struct Section {
         SectionType type;
         std::uint32_t recordSize;
+        std::size_t length;
         std::span<const std::byte> data;
+        StreamFn emit;
     };
 
-    void add(SectionType type, std::uint32_t recordSize, std::span<const std::byte> data) {
-        sections_.push_back({type, recordSize, data});
-    }
-
-    std::size_t offsetOf(std::size_t i) const {
-        std::size_t cursor = detail::alignUp(kHeaderSize + kSectionEntrySize * sections_.size(), kAlignment);
-        for (std::size_t k = 0; k < i; ++k) {
-            cursor = detail::alignUp(cursor + sections_[k].data.size(), kAlignment);
+    void checkUnique(SectionType type) const {
+        for (const Section& existing : sections_) {
+            if (existing.type == type) {
+                throw std::invalid_argument("duplicate section type");
+            }
         }
-        return cursor;
     }
 
-    std::string headerAndTable() const {
+    void add(SectionType type, std::uint32_t recordSize, std::span<const std::byte> data) {
+        checkUnique(type);
+        sections_.push_back({type, recordSize, data.size(), data, {}});
+    }
+
+    void addStreamBytes(SectionType type, std::uint32_t recordSize, std::size_t length, StreamFn emit) {
+        checkUnique(type);
+        sections_.push_back({type, recordSize, length, {}, std::move(emit)});
+    }
+
+    std::vector<std::size_t> layout() const {
+        std::vector<std::size_t> offsets(sections_.size());
+        std::size_t cursor = detail::alignUp(kHeaderSize + kSectionEntrySize * sections_.size(), kAlignment);
+        for (std::size_t i = 0; i < sections_.size(); ++i) {
+            offsets[i] = cursor;
+            cursor = detail::alignUp(cursor + sections_[i].length, kAlignment);
+        }
+        return offsets;
+    }
+
+    std::string headerAndTable(const std::vector<std::size_t>& offsets) const {
         std::string head;
+        head.reserve(kHeaderSize + kSectionEntrySize * sections_.size());
         head.append(kMagic, 4);
         detail::putU16(head, kContainerVersion);
         detail::putU16(head, static_cast<std::uint16_t>(kind_));
@@ -170,8 +239,8 @@ private:
         for (std::size_t i = 0; i < sections_.size(); ++i) {
             detail::putU32(head, static_cast<std::uint32_t>(sections_[i].type));
             detail::putU32(head, sections_[i].recordSize);
-            detail::putU64(head, offsetOf(i));
-            detail::putU64(head, sections_[i].data.size());
+            detail::putU64(head, offsets[i]);
+            detail::putU64(head, sections_[i].length);
         }
         return head;
     }

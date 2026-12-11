@@ -25,6 +25,7 @@ public sealed unsafe class ScratchArray<T> : IDisposable where T : unmanaged
         _file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1,
             OperatingSystem.IsWindows() ? FileOptions.DeleteOnClose : FileOptions.None);
         MemoryMappedFile? map = null;
+        MemoryMappedViewAccessor? view = null;
         try
         {
             if (!OperatingSystem.IsWindows())
@@ -33,18 +34,20 @@ public sealed unsafe class ScratchArray<T> : IDisposable where T : unmanaged
             }
             _file.SetLength(bytes);
             map = MemoryMappedFile.CreateFromFile(_file, null, bytes, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: true);
-            _view = map.CreateViewAccessor(0, bytes, MemoryMappedFileAccess.ReadWrite);
+            view = map.CreateViewAccessor(0, bytes, MemoryMappedFileAccess.ReadWrite);
+            byte* pointer = null;
+            view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
             _map = map;
+            _view = view;
+            Pointer = (T*)pointer;
         }
         catch
         {
+            view?.Dispose();
             map?.Dispose();
             _file.Dispose();
             throw;
         }
-        byte* pointer = null;
-        _view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
-        Pointer = (T*)pointer;
     }
 
     public long Length { get; }

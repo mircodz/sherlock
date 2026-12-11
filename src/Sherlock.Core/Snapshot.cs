@@ -37,7 +37,7 @@ public sealed class Snapshot : IDisposable
     public static Snapshot Open(string path) => Open(path, null, SnapshotStore.CacheDirectory(SnapshotStore.DefaultRoot, path));
 
     internal static Snapshot Open(string path, SnapshotEntry? entry, string cacheDirectory) =>
-        new(HeapDump.Open(path, cacheDirectory), entry);
+        new(HeapDump.Open(path, new HeapDumpOptions { CacheDirectory = cacheDirectory }), entry);
 
     /// <summary>The snapshot's allocation profile, built once; views on several threads share it. Throws
     /// <see cref="InvalidDataException"/> when the profile can't be read.</summary>
@@ -76,6 +76,7 @@ public sealed class Snapshot : IDisposable
     // Callers hold _provenanceLock. A profile that can't be read fails the same way every time, without reopening it.
     private ProvenanceReader? GetProvenance()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         if (_provenance is not null)
         {
             return _provenance;
@@ -107,12 +108,16 @@ public sealed class Snapshot : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_provenanceLock)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            _slab?.Dispose();
+            _slab = null;
         }
-        _disposed = true;
-        _slab?.Dispose();
         Heap.Dispose();
     }
 }

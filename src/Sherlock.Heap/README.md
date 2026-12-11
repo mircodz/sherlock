@@ -20,7 +20,7 @@ Open a dump with heap memory (what `dotnet-dump collect` writes by default) and 
 ```csharp
 using Sherlock.Heap;
 
-using HeapDump dump = HeapDump.Open("app.dmp", cacheDirectory: "app.dmp.cache");
+using HeapDump dump = HeapDump.Open("app.dmp");
 
 foreach (HeapTypeStat type in dump.Histogram.Take(10))
 {
@@ -56,10 +56,10 @@ For anything else, `dump.Runtime` is the dump's ClrMD `ClrRuntime`. The dump own
 
 ## Caches
 
-`Roots` and `Dominators` first build a reference graph and its indexes in the cache directory. That takes a few
-seconds per GB of heap and about as much disk as the heap; later opens of the same dump reuse them, and `Histogram`
-and `Instances` read the graph when there is one. Give each dump its own cache directory: a different or modified dump
-rebuilds the indexes. Scratch files go there too.
+`Roots` and `Dominators` first build a reference graph and its indexes in the cache directory. By default, `Open`
+creates a temporary directory and deletes it when the dump is disposed. Pass `new HeapDumpOptions { CacheDirectory = ... }`
+to reuse indexes across opens of the same dump (and let `Histogram` and `Instances` read the cached graph). Give each
+dump its own cache directory: a different or modified dump rebuilds the indexes. Scratch files go there too.
 
 ## Threads and lifetime
 

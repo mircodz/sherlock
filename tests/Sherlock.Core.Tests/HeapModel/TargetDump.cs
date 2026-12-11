@@ -75,7 +75,7 @@ public sealed class TargetDump : IDisposable
         }
     }
 
-    public HeapDump Open() => HeapDump.Open(Path, System.IO.Path.Combine(_tmp.Path, "cache"));
+    public HeapDump Open() => HeapDump.Open(Path, new HeapDumpOptions { CacheDirectory = System.IO.Path.Combine(_tmp.Path, "cache") });
 
     public void Dispose() => _tmp.Dispose();
 }

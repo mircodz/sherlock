@@ -19,7 +19,7 @@ public sealed class HeapGraphBuilderTests(TargetDump dump) : IDisposable
     [Fact]
     public void GraphHoldsClrMDsObjectsReferencesAndRoots()
     {
-        using HeapDump heapDump = HeapDump.Open(dump.Path, _tmp.Path);
+        using HeapDump heapDump = HeapDump.Open(dump.Path, new HeapDumpOptions { CacheDirectory = _tmp.Path });
         string path = Path.Combine(_tmp.Path, "heapgraph.slab");
         // Small chunks split segments, so the second walk starts mid-segment many times.
         HeapGraphBuilder.Build(heapDump.GetDumpHeap(), heapDump.DumpPath, path, chunkBytes: 64 << 10, CancellationToken.None);
@@ -56,20 +56,34 @@ public sealed class HeapGraphBuilderTests(TargetDump dump) : IDisposable
     public void HeapDumpBuildsTheGraphOnceAndReopensIt()
     {
         Guid built;
-        using (HeapDump first = HeapDump.Open(dump.Path, _tmp.Path))
+        using (HeapDump first = HeapDump.Open(dump.Path, new HeapDumpOptions { CacheDirectory = _tmp.Path }))
         {
             built = first.GetHeapGraph().Id;
         }
-        using HeapDump second = HeapDump.Open(dump.Path, _tmp.Path);
+        using HeapDump second = HeapDump.Open(dump.Path, new HeapDumpOptions { CacheDirectory = _tmp.Path });
 
         Assert.Equal(built, second.GetHeapGraph().Id);
         Assert.Equal(["heapgraph.slab"], Directory.GetFiles(_tmp.Path).Select(Path.GetFileName));
     }
 
     [Fact]
+    public void HeapDumpWithoutOptionsUsesTempCacheAndCleansUpOnDispose()
+    {
+        string tempCache;
+        using (HeapDump heapDump = HeapDump.Open(dump.Path))
+        {
+            tempCache = heapDump.CacheDirectory;
+            Assert.True(Directory.Exists(tempCache));
+            _ = heapDump.GetHeapGraph();
+            Assert.True(File.Exists(Path.Combine(tempCache, "heapgraph.slab")));
+        }
+        Assert.False(Directory.Exists(tempCache));
+    }
+
+    [Fact]
     public void CancelledBuildLeavesNothingBehind()
     {
-        using HeapDump heapDump = HeapDump.Open(dump.Path, _tmp.Path);
+        using HeapDump heapDump = HeapDump.Open(dump.Path, new HeapDumpOptions { CacheDirectory = _tmp.Path });
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
 

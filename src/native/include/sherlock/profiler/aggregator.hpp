@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <span>
 #include <string>
@@ -19,6 +20,7 @@ namespace Sherlock {
 class Logger;
 
 namespace storage {
+class ContainerWriter;
 class ProvenanceWriter;
 }
 
@@ -40,9 +42,10 @@ public:
     // Keyed by stack and type: one call site can allocate multiple types. Frames are root -> leaf.
     struct Site {
         std::vector<FrameId> frames;
-        ClassID classId = 0;  // the allocated type; resolved to a name at dump time
-        Stats alloc;      // everything sampled at this stack+type
-        Stats survived;   // the subset that survived its first GC
+        ClassID classId = 0;         // the allocated type; resolved to a name at dump time
+        std::uint32_t liveSiteId = 0; // 1-based index into liveSites_, assigned lazily on first GC survival
+        Stats alloc;                 // everything sampled at this stack+type
+        Stats survived;              // the subset that survived its first GC
     };
 
     // Awaiting its first-GC verdict. site stays valid across shard-map inserts and rehashes.
@@ -96,13 +99,27 @@ private:
     // Threads recording at once that get a shard of their own; any more share the overflow shard.
     static constexpr int kMaxShards = 1024;
 
-    // IDs follow objects across moves. The live set stays address-sorted by merging
-    // monotone remap runs; cross-heap moves need not preserve global order.
-    struct LiveEntry {
-        ObjectID addr;
-        std::uint64_t id;
-        Site* site;
+    // Live objects are sharded into 16 MiB address regions so each entry is 8 bytes (offset + 32-bit siteId)
+    // and ephemeral GCs only splice the regions they touch.
+    static constexpr unsigned kRegionShift = 24;
+    static constexpr std::uint64_t kRegionSize = 1ULL << kRegionShift;
+    static constexpr std::uint64_t kRegionMask = kRegionSize - 1;
+
+    struct CompactEntry {
+        std::uint32_t offset;
+        std::uint32_t siteId;
     };
+    static_assert(sizeof(CompactEntry) == 8, "CompactEntry must be 8 bytes");
+
+    // Temporary expanded entry used while merging a GC window.
+    struct LiveEntry {
+        std::uint64_t addr;
+        std::uint32_t siteId;
+    };
+
+    static std::uint64_t regionBase(std::uint64_t addr) noexcept { return addr & ~kRegionMask; }
+    static std::uint32_t regionOffset(std::uint64_t addr) noexcept { return static_cast<std::uint32_t>(addr & kRegionMask); }
+    std::uint32_t siteIdFor(Site* site);
 
     Shard& localShard();
     Shard& takeShard();                    // a free shard, a new one, or the overflow shard
@@ -121,11 +138,11 @@ private:
     ObjectID remap(ObjectID addr) const;   // follow addr through this GC's moves
 
     // Publish a .slab file; false on I/O failure.
-    bool writeSlab(const std::string& path, storage::ProvenanceWriter& pw);
+    bool writeSlab(const std::string& path, const storage::ContainerWriter& cw);
 
     std::vector<Shard*> registeredShards() const;
     SiteMap mergeShards(std::span<Shard* const> shards);
-    void captureState(SiteMap& sites, std::vector<LiveEntry>* live);
+    void captureState(SiteMap& sites);
 
     class ProfileMethods; // one write's method indices; see aggregator.cpp
     void writeProfile(storage::ProvenanceWriter& pw, ProfileMethods& methods, const SiteMap& sites);
@@ -161,15 +178,16 @@ private:
     std::vector<intervals::AddrRange> largeObjectRanges_;
 
     // GC/shutdown mutate correlation state under correlationMutex_. Each GC splices only
-    // the affected address window; scratch-buffer capacity is retained across GCs.
+    // the regions overlapping the affected address window.
     bool correlate_ = false;
-    std::atomic<std::uint64_t> nextObjectId_{1};
-    std::vector<intervals::MoveRange> moves_;      // this GC's relocations, sorted by oldStart
-    std::vector<LiveEntry> live_;                  // current live tracked objects, sorted by address
-    std::vector<LiveEntry> windowScratch_;         // reusable merged-window buffer (capacity retained)
-    std::vector<LiveEntry> mergeOut_;              // reusable k-way merge output (capacity retained)
-    std::vector<std::size_t> runStarts_;           // start offsets of the monotone runs in windowScratch_
-    std::vector<LiveEntry> newSurvivors_;          // this GC's freshly-surviving sampled objects
+    std::vector<intervals::MoveRange> moves_;                    // this GC's relocations, sorted by oldStart
+    std::vector<const Site*> liveSites_;                         // 1-based siteId -> immutable Site*
+    std::map<std::uint64_t, std::vector<CompactEntry>> liveRegions_; // regionBase -> offset-sorted live objects
+    std::size_t liveCount_ = 0;                                  // total entries across liveRegions_
+    std::vector<LiveEntry> windowScratch_;                       // reusable merged-window buffer (capacity retained)
+    std::vector<LiveEntry> mergeOut_;                            // reusable k-way merge output (capacity retained)
+    std::vector<std::size_t> runStarts_;                         // start offsets of the monotone runs in windowScratch_
+    std::vector<LiveEntry> newSurvivors_;                        // this GC's freshly-surviving sampled objects
 
     mutable std::mutex correlationMutex_;
     std::mutex snapshotMutex_;
