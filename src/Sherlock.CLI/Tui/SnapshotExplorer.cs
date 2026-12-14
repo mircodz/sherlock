@@ -241,7 +241,8 @@ public static class SnapshotExplorer
         Func<string?> diffBaseId,
         Action<SnapshotEntry> openSnapshot)
     {
-        var tree = new TreeView<CatalogRow>
+        TreeView<CatalogRow> tree = null!;
+        tree = new TreeView<CatalogRow>
         {
             ShowHeader = true,
             ShowGuides = true,
@@ -275,13 +276,10 @@ public static class SnapshotExplorer
                 {
                     openSnapshot(entry.Snapshot);
                 }
-                else if (node.IsExpanded)
-                {
-                    node.Collapse();
-                }
                 else
                 {
-                    node.Expand();
+                    node.Toggle();
+                    tree.MarkDirty();
                 }
             },
         };
