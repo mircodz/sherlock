@@ -11,6 +11,7 @@ using Cellar.Terminal;
 using Cellar.Text;
 using Cellar.Theming;
 using Cellar.Widgets;
+using Cellar.Widgets.Charts.Trees;
 using Sherlock.Core;
 using Sherlock.Core.Profiling;
 using Sherlock.Core.Store;
@@ -32,12 +33,18 @@ public static class SnapshotExplorer
     {
         Rendering.Theme.ApplyCellar();
         var store = SnapshotStore.Default();
-        List<LibraryEntry> entries = store.Sessions
-            .SelectMany(session => session.Processes.SelectMany(process => process.Snapshots.Select(snapshot => new LibraryEntry(process, snapshot))))
-            .Where(entry => entry.Snapshot.Exists)
-            .OrderByDescending(entry => entry.Snapshot.CreatedAt)
+        var sessionGroups = store.Sessions
+            .OrderByDescending(session => session.CreatedAt)
+            .Select(session => (
+                Session: session,
+                Entries: session.Processes
+                    .SelectMany(process => process.Snapshots.Select(snapshot => new LibraryEntry(session, process, snapshot)))
+                    .Where(entry => entry.Snapshot.Exists)
+                    .OrderByDescending(entry => entry.Snapshot.CreatedAt)
+                    .ToList()))
+            .Where(group => group.Entries.Count > 0)
             .ToList();
-        if (entries.Count == 0)
+        if (sessionGroups.Count == 0)
         {
             Console.Error.WriteLine("No snapshots in the library. Capture one with `sl collect` or `sl run` first.");
             return 1;
@@ -45,7 +52,7 @@ public static class SnapshotExplorer
 
         var navigation = new Navigator { BackKey = BackKey };
         OpenedSnapshot? current = null;
-        SnapshotEntry? diffBase = null;
+        LibraryEntry? diffBase = null;
 
         OpenedSnapshot EnsureOpened(SnapshotEntry entry)
         {
@@ -66,30 +73,34 @@ public static class SnapshotExplorer
             navigation.Push(new Page(entry.Id, Workspace(opened, Navigate)));
         }
 
-        void OpenDiff(SnapshotEntry baseline, SnapshotEntry target)
+        void OpenDiff(LibraryEntry baseline, LibraryEntry target)
         {
-            if (baseline.CreatedAt > target.CreatedAt)
+            if (baseline.Snapshot.CreatedAt > target.Snapshot.CreatedAt)
             {
                 (baseline, target) = (target, baseline);
             }
-            OpenedSnapshot opened = EnsureOpened(target);
+            SnapshotEntry baseSnapEntry = baseline.Snapshot;
+            SnapshotEntry targetSnapEntry = target.Snapshot;
+            OpenedSnapshot opened = EnsureOpened(targetSnapEntry);
             void Navigate(NavigationTarget nav) => navigation.Push(Page(opened, nav, Navigate));
-            bool hasTraffic = baseline.HasAllocations && target.HasAllocations;
+            // Cumulative allocation traffic deltas only make sense between two snapshots of the same process run.
+            bool sameProcess = baseline.Session.Id == target.Session.Id && baseline.Process.Pid == target.Process.Pid;
+            bool hasTraffic = sameProcess && baseSnapEntry.HasAllocations && targetSnapEntry.HasAllocations;
             Widget heapDiff = opened.Background((targetSnapshot, cancellation) =>
             {
-                using Snapshot baseSnapshot = store.Open(baseline.Id);
+                using Snapshot baseSnapshot = store.Open(baseSnapEntry.Id);
                 List<TypeDiffRow> rows = DiffView.Compute(
                     baseSnapshot.Heap.GetHistogram(cancellation),
                     targetSnapshot.Heap.GetHistogram(cancellation));
-                return DiffView.Create(baseline.Id, target.Id, rows, Navigate, tabbed: hasTraffic);
+                return DiffView.Create(baseSnapEntry.Id, targetSnapEntry.Id, rows, Navigate, tabbed: hasTraffic);
             });
             if (!hasTraffic)
             {
-                navigation.Push(new Page($"Diff {baseline.Id} \u2192 {target.Id}", heapDiff));
+                navigation.Push(new Page($"Diff {baseSnapEntry.Id} \u2192 {targetSnapEntry.Id}", heapDiff));
                 return;
             }
 
-            bool sampled = baseline.IsSampled || target.IsSampled;
+            bool sampled = baseSnapEntry.IsSampled || targetSnapEntry.IsSampled;
             var trafficGate = new Lock();
             AllocationProfile? cachedTraffic = null;
             AllocationProfile? Traffic(Snapshot targetSnapshot)
@@ -100,7 +111,7 @@ public static class SnapshotExplorer
                     {
                         return cachedTraffic;
                     }
-                    using Snapshot baseSnapshot = store.Open(baseline.Id);
+                    using Snapshot baseSnapshot = store.Open(baseSnapEntry.Id);
                     if (baseSnapshot.Allocations is not { } baseAlloc || targetSnapshot.Allocations is not { } targetAlloc)
                     {
                         return null;
@@ -114,13 +125,13 @@ public static class SnapshotExplorer
                 .Add("Traffic \u0394", opened.Background((snapshot, _) => AllocationsView.ByType(Traffic(snapshot), Navigate, sampled)))
                 .Add("Traffic tree", opened.Background((snapshot, _) => AllocationsView.Flow(Traffic(snapshot))))
                 .Add("Hot methods", opened.Background((snapshot, _) => AllocationsView.Hot(Traffic(snapshot), Navigate, sampled)));
-            navigation.Push(new Page($"Diff {baseline.Id} \u2192 {target.Id}", tabs));
+            navigation.Push(new Page($"Diff {baseSnapEntry.Id} \u2192 {targetSnapEntry.Id}", tabs));
         }
 
-        Table<LibraryEntry> table = Table(entries, entry => Open(entry.Snapshot), LibraryColumns(entries, () => diffBase?.Id).ToArray());
+        TreeView<CatalogRow> tree = BuildCatalogTree(sessionGroups, () => diffBase?.Snapshot.Id, Open);
         var libraryHint = new Label(LibraryHint(null));
         var libraryRoot = new Stack(Direction.Vertical)
-            .Add(new Panel(table, " Snapshots "), Constraint.Fill())
+            .Add(new Panel(tree, " Snapshots "), Constraint.Fill())
             .Add(libraryHint, Constraint.Length(1));
         navigation.Reset(new Page("Snapshots", libraryRoot));
 
@@ -137,22 +148,21 @@ public static class SnapshotExplorer
                     libraryHint.Content = LibraryHint(null);
                     return true;
                 }
-                if (key.IsChar && key.Rune.Value == 'd' && table.SelectedIndex >= 0 && table.SelectedIndex < table.Rows.Count)
+                if (key.IsChar && key.Rune.Value == 'd' && tree.SelectedNode?.Value.Entry is { } selected)
                 {
-                    SnapshotEntry selected = table.Rows[table.SelectedIndex].Snapshot;
                     if (diffBase is null)
                     {
                         diffBase = selected;
-                        libraryHint.Content = LibraryHint(diffBase.Id);
+                        libraryHint.Content = LibraryHint(diffBase.Snapshot.Id);
                     }
-                    else if (diffBase.Id == selected.Id)
+                    else if (diffBase.Snapshot.Id == selected.Snapshot.Id)
                     {
                         diffBase = null;
                         libraryHint.Content = LibraryHint(null);
                     }
                     else
                     {
-                        SnapshotEntry baseline = diffBase;
+                        LibraryEntry baseline = diffBase;
                         diffBase = null;
                         libraryHint.Content = LibraryHint(null);
                         OpenDiff(baseline, selected);
@@ -222,31 +232,90 @@ public static class SnapshotExplorer
     }
 
     private static StyledText LibraryHint(string? baseId) => baseId is null
-        ? new StyledText("  \u2191\u2193 move  \u00b7  Enter open  \u00b7  d compare  \u00b7  q quit", Theme.Current.MutedStyle)
+        ? new StyledText("  \u2191\u2193 move  \u00b7  \u2192\u2190 expand  \u00b7  Enter open  \u00b7  d compare  \u00b7  q quit", Theme.Current.MutedStyle)
         : StyledText.Of($"  base: {baseId}").Bold().Fg(Theme.Current.Secondary)
             .Append("  \u00b7  move to target and press d to diff  \u00b7  Esc cancel").Fg(Theme.Current.Muted);
 
-    private static IEnumerable<TableColumn<LibraryEntry>> LibraryColumns(IReadOnlyList<LibraryEntry> entries, Func<string?> diffBaseId)
+    private static TreeView<CatalogRow> BuildCatalogTree(
+        IReadOnlyList<(Session Session, List<LibraryEntry> Entries)> groups,
+        Func<string?> diffBaseId,
+        Action<SnapshotEntry> openSnapshot)
     {
-        yield return new TableColumn<LibraryEntry>("Id", Constraint.Length(10), entry =>
+        var tree = new TreeView<CatalogRow>
         {
-            StyledText id = StyledText.Of(entry.Snapshot.Id).Fg(Theme.Current.Secondary);
-            return diffBaseId() == entry.Snapshot.Id ? id.Append(" *").Bold().Fg(Theme.Current.Success) : id;
-        });
-        yield return new TableColumn<LibraryEntry>("App", Constraint.Fill(2), entry =>
-            StyledText.Of(entry.Process.Name is { } name ? Printable.Escape(name) : "?").Fg(Theme.Current.Accent)
-                .Append($" ({entry.Process.Pid})").Fg(Theme.Current.Muted));
-        yield return new TableColumn<LibraryEntry>("When", Constraint.Length(12),
-            entry => new StyledText(When(entry.Snapshot), Theme.Current.MutedStyle))
-        {
-            SortKey = entry => entry.Snapshot.CreatedAt,
+            ShowHeader = true,
+            ShowGuides = true,
+            Striped = true,
+            RenderLabel = node =>
+            {
+                CatalogRow row = node.Value;
+                if (row.Entry is not { } entry)
+                {
+                    string title = row.Session.Root?.Name ?? row.Session.Command ?? row.Session.Kind.ToString().ToLowerInvariant();
+                    return StyledText.Of(row.Session.Id).Bold().Fg(Theme.Current.Info)
+                        .Append($"  {Printable.Escape(Rendering.TextUtil.Preview(title, 44))}").Fg(Theme.Current.Foreground);
+                }
+                StyledText label = StyledText.Of(entry.Snapshot.Id).Fg(Theme.Current.Secondary);
+                if (diffBaseId() == entry.Snapshot.Id)
+                {
+                    label.Append(" *").Bold().Fg(Theme.Current.Success);
+                }
+                string appName = entry.Process.Name is { } name ? Printable.Escape(name) : "?";
+                label.Append($"  {appName}").Fg(Theme.Current.Accent)
+                    .Append($" ({entry.Process.Pid})").Fg(Theme.Current.Muted);
+                if (entry.Snapshot.Label is { } tag)
+                {
+                    label.Append($"  [{Printable.Escape(tag)}]").Fg(Theme.Current.Foreground);
+                }
+                return label;
+            },
+            OnActivate = node =>
+            {
+                if (node.Value.Entry is { } entry)
+                {
+                    openSnapshot(entry.Snapshot);
+                }
+                else if (node.IsExpanded)
+                {
+                    node.Collapse();
+                }
+                else
+                {
+                    node.Expand();
+                }
+            },
         };
-        if (entries.Any(entry => entry.Snapshot.Label is not null))
+        tree.Columns.Add(new TreeColumn<CatalogRow>("When", 12, node =>
+            new StyledText(
+                node.Value.Entry is { } entry
+                    ? When(entry.Snapshot)
+                    : node.Value.Session.CreatedAt.LocalDateTime.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture),
+                Theme.Current.MutedStyle)));
+        tree.Columns.Add(new TreeColumn<CatalogRow>("On disk", 11, node =>
+            new StyledText(ByteFormat.Column(node.Value.TotalSizeBytes), new Style(Theme.Current.Success, Color.Default))));
+        tree.Columns.Add(new TreeColumn<CatalogRow>("Contents", 38, node =>
+            new StyledText(
+                node.Value.Entry is { } entry
+                    ? SnapshotContents(entry.Snapshot)
+                    : Count(node.Value.SnapshotCount, "snapshot"),
+                Theme.Current.MutedStyle)));
+
+        for (int i = 0; i < groups.Count; i++)
         {
-            yield return TextColumn<LibraryEntry>("Label", Constraint.Fill(1), entry => entry.Snapshot.Label ?? "", Theme.Current.Foreground);
+            (Session session, List<LibraryEntry> entries) = groups[i];
+            long totalSize = entries.Sum(e => e.Snapshot.TotalSizeBytes);
+            var root = new TreeNode<CatalogRow>(new CatalogRow(session, null, entries.Count, totalSize));
+            foreach (LibraryEntry entry in entries)
+            {
+                root.AddChild(new CatalogRow(session, entry, 1, entry.Snapshot.TotalSizeBytes));
+            }
+            if (i < 3)
+            {
+                root.Expand();
+            }
+            tree.AddRoot(root);
         }
-        yield return BytesColumn<LibraryEntry>("On disk", entry => entry.Snapshot.TotalSizeBytes, Theme.Current.Success);
-        yield return TextColumn<LibraryEntry>("Contents", Constraint.Fill(2), entry => SnapshotContents(entry.Snapshot), Theme.Current.Muted);
+        return tree;
     }
 
     private static string When(SnapshotEntry snapshot) => snapshot.CreatedAt.LocalDateTime.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
@@ -280,5 +349,6 @@ public static class SnapshotExplorer
         });
     }
 
-    private sealed record LibraryEntry(ProcessRecord Process, SnapshotEntry Snapshot);
+    private sealed record LibraryEntry(Session Session, ProcessRecord Process, SnapshotEntry Snapshot);
+    private sealed record CatalogRow(Session Session, LibraryEntry? Entry, int SnapshotCount, long TotalSizeBytes);
 }
