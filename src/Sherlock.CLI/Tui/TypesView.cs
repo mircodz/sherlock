@@ -87,13 +87,15 @@ internal static class TypesView
             BytesColumn<SizeBucket>("Bytes", b => (long)b.TotalBytes, Theme.Current.Success),
             PercentColumn<SizeBucket>(b => totalBytes == 0 ? 0.0 : 100.0 * b.TotalBytes / totalBytes),
             BytesColumn<SizeBucket>("Avg", b => b.Count == 0 ? 0 : (long)(b.TotalBytes / (ulong)b.Count), Theme.Current.Muted));
+        table.ShowScrollbar = false;
+        table.Sortable = false;
 
         var body = new Stack(Direction.Vertical)
             .Add(new Padding(new Label(new StyledText("Share of bytes by object size (%)", Theme.Current.MutedStyle)), new Thickness(1, 0)), Constraint.Length(1))
             .Add(new Padding(chart, new Thickness(1, 0)), Constraint.Length(buckets.Count + 1))
-            .Add(table, Constraint.Fill());
+            .Add(table, Constraint.Length(buckets.Count + 1));
 
-        return View(Invariant($"Sizes \u00b7 {totalCount:N0} objects \u00b7 {ByteFormat.Human(totalBytes)}"), body, "\u2191\u2193 move");
+        return View(Invariant($"Sizes \u00b7 {totalCount:N0} objects \u00b7 {ByteFormat.Human(totalBytes)}"), body, "");
     }
 
     /// <summary>The filter box above the types table. The table has focus; '/' moves it to the filter, where Enter
