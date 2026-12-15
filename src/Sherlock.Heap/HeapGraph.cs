@@ -299,6 +299,66 @@ public sealed class HeapGraph : IDisposable
         return new InstanceListing(instances, totalMatched, totalSize);
     }
 
+    /// <summary>Buckets all instances of <paramref name="typeName"/> (exact match) into shallow-size ranges.</summary>
+    public IReadOnlyList<SizeBucket> SizeDistribution(string typeName, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        ArgumentException.ThrowIfNullOrEmpty(typeName);
+        string[] names = TypeNames;
+        var matches = new bool[names.Length];
+        bool any = false;
+        for (int t = 0; t < names.Length; t++)
+        {
+            if (names[t] == typeName)
+            {
+                matches[t] = true;
+                any = true;
+            }
+        }
+        if (!any)
+        {
+            return [];
+        }
+
+        string[] labels = ["\u2264 32 B", "33\u201364 B", "65\u2013256 B", "257 B\u20131 KiB", "1\u201316 KiB", "16\u201385 KiB", "LOH (\u2265 85 KiB)"];
+        var counts = new long[labels.Length];
+        var totals = new ulong[labels.Length];
+
+        ReadOnlySpan<int> ids = TypeIds.Span;
+        ReadOnlySpan<uint> sizes = Sizes.Span;
+        for (int i = 0; i < ids.Length; i++)
+        {
+            if ((i & 0xffff) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            if (!matches[ids[i]])
+            {
+                continue;
+            }
+            ulong size = sizes[i] != uint.MaxValue ? sizes[i] : LargeSizeOf(i);
+            int bucket = size switch
+            {
+                <= 32 => 0,
+                <= 64 => 1,
+                <= 256 => 2,
+                <= 1024 => 3,
+                <= 16 * 1024 => 4,
+                < 85_000 => 5,
+                _ => 6,
+            };
+            counts[bucket]++;
+            totals[bucket] += size;
+        }
+
+        var result = new SizeBucket[labels.Length];
+        for (int b = 0; b < labels.Length; b++)
+        {
+            result[b] = new SizeBucket(labels[b], counts[b], totals[b]);
+        }
+        return result;
+    }
+
     private void ThrowIfDisposed()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
