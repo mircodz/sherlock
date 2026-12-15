@@ -26,6 +26,12 @@ public sealed record HeapTypeStat(
     public ulong AverageSize => Count == 0 ? 0 : TotalSize / (ulong)Count;
 }
 
+/// <summary>Count and total bytes of instances falling into a shallow-size range.</summary>
+public sealed record SizeBucket(
+    string Label,
+    long Count,
+    ulong TotalBytes);
+
 public sealed record ObjectInstance(
     ulong Address,
     string TypeName,

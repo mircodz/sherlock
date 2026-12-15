@@ -4,8 +4,10 @@ using System.Linq;
 using Cellar.Layout;
 using Cellar.Primitives;
 using Cellar.Terminal;
+using Cellar.Text;
 using Cellar.Theming;
 using Cellar.Widgets;
+using Cellar.Widgets.Charts;
 using Sherlock.Core;
 using Sherlock.Heap;
 using static Sherlock.CLI.Tui.ViewFormatting;
@@ -59,6 +61,39 @@ internal static class TypesView
             TextColumn<ObjectInstance>("Preview", Constraint.Fill(), row => row.Preview ?? "", Theme.Current.Foreground));
         table.Columns[0].SortKey = row => row.Address;
         return View(title, table, "Enter inspect");
+    }
+
+    public static Widget SizeDistribution(IReadOnlyList<SizeBucket> buckets, string typeName)
+    {
+        long totalCount = buckets.Sum(b => b.Count);
+        ulong totalBytes = buckets.Aggregate(0UL, (sum, b) => sum + b.TotalBytes);
+        if (totalCount == 0)
+        {
+            return Message("Sizes", $"No live instances of {Rendering.DisplayNames.Type(typeName)} in this snapshot.");
+        }
+
+        Color[] colors = Rendering.Theme.ChartColors();
+        var chart = new BarChart { LabelWidth = 15, MaxValue = 100.0 };
+        for (int i = 0; i < buckets.Count; i++)
+        {
+            double pct = totalBytes == 0 ? 0.0 : 100.0 * buckets[i].TotalBytes / totalBytes;
+            chart.Values.Add((buckets[i].Label, pct));
+            chart.BarColors.Add(colors[i % colors.Length]);
+        }
+
+        Table<SizeBucket> table = Table(buckets, _ => { },
+            TextColumn<SizeBucket>("Bucket", Constraint.Length(16), b => b.Label, Theme.Current.Accent),
+            CountColumn<SizeBucket>("Objects", b => b.Count),
+            BytesColumn<SizeBucket>("Bytes", b => (long)b.TotalBytes, Theme.Current.Success),
+            PercentColumn<SizeBucket>(b => totalBytes == 0 ? 0.0 : 100.0 * b.TotalBytes / totalBytes),
+            BytesColumn<SizeBucket>("Avg", b => b.Count == 0 ? 0 : (long)(b.TotalBytes / (ulong)b.Count), Theme.Current.Muted));
+
+        var body = new Stack(Direction.Vertical)
+            .Add(new Padding(new Label(new StyledText("Share of bytes by object size (%)", Theme.Current.MutedStyle)), new Thickness(1, 0)), Constraint.Length(1))
+            .Add(new Padding(chart, new Thickness(1, 0)), Constraint.Length(buckets.Count + 1))
+            .Add(table, Constraint.Fill());
+
+        return View(Invariant($"Sizes \u00b7 {totalCount:N0} objects \u00b7 {ByteFormat.Human(totalBytes)}"), body, "\u2191\u2193 move");
     }
 
     /// <summary>The filter box above the types table. The table has focus; '/' moves it to the filter, where Enter

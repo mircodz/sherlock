@@ -151,6 +151,9 @@ public sealed class HeapDump : IDisposable
     public InstanceListing Instances(string filter, int limit = 20, CancellationToken cancellationToken = default, bool exact = false) =>
         new HeapAnalyzer(this).ListInstances(filter, limit, cancellationToken, exact);
 
+    public IReadOnlyList<SizeBucket> SizeDistribution(string typeName, CancellationToken cancellationToken = default) =>
+        GetHeapGraph(cancellationToken).SizeDistribution(typeName, cancellationToken);
+
     public IReadOnlyList<DuplicateString> DuplicateStrings(int limit = 20, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

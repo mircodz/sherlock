@@ -159,6 +159,122 @@ public sealed class DominatorTree : IDisposable
     }
 
     /// <summary>
+    /// Groups all reachable instances of <paramref name="typeName"/> by their dominator-chain type path
+    /// (outermost holder first, consecutive identical types collapsed), returning a prefix tree sorted by
+    /// retained bytes descending.
+    /// </summary>
+    public IReadOnlyList<RetentionGroupNode> SimilarRetention(string typeName, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(typeName);
+        string[] names = _graph.TypeNames;
+        var targetTypeIds = new HashSet<int>();
+        for (int t = 0; t < names.Length; t++)
+        {
+            if (names[t] == typeName)
+            {
+                targetTypeIds.Add(t);
+            }
+        }
+        if (targetTypeIds.Count == 0 || ObjectCount == 0)
+        {
+            return [];
+        }
+
+        ReadOnlySpan<int> typeIds = _graph.TypeIds.Span;
+        ReadOnlySpan<int> idom = _result.Idom.Span;
+        ReadOnlySpan<ulong> retained = _result.Retained.Span;
+        int root = _graph.Root;
+
+        var rootBuilder = new RetentionBuilder("<GC roots>");
+        var path = new List<string>(16);
+
+        for (int node = 0; node < _graph.ObjectCount; node++)
+        {
+            if ((node & 0xffff) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            if (!targetTypeIds.Contains(typeIds[node]) || idom[node] < 0)
+            {
+                continue;
+            }
+
+            path.Clear();
+            bool nestedSameType = false;
+            for (int cur = idom[node]; cur != root && cur >= 0; cur = idom[cur])
+            {
+                int curType = typeIds[cur];
+                if (targetTypeIds.Contains(curType))
+                {
+                    nestedSameType = true;
+                    break;
+                }
+                string holderName = names[curType];
+                if (path.Count == 0 || path[^1] != holderName)
+                {
+                    path.Add(holderName);
+                }
+            }
+            if (nestedSameType)
+            {
+                continue;
+            }
+
+            ulong bytes = retained[node];
+            if (path.Count == 0)
+            {
+                rootBuilder.Add("<GC root>", bytes);
+                continue;
+            }
+
+            RetentionBuilder current = rootBuilder;
+            for (int i = path.Count - 1; i >= 0; i--)
+            {
+                current = current.Add(path[i], bytes);
+            }
+        }
+
+        return rootBuilder.BuildChildren();
+    }
+
+    private sealed class RetentionBuilder(string typeName)
+    {
+        private readonly Dictionary<string, RetentionBuilder> _children = new(StringComparer.Ordinal);
+        public string TypeName { get; } = typeName;
+        public long ObjectCount;
+        public ulong RetainedBytes;
+
+        public RetentionBuilder Add(string childType, ulong bytes)
+        {
+            if (!_children.TryGetValue(childType, out RetentionBuilder? child))
+            {
+                child = new RetentionBuilder(childType);
+                _children[childType] = child;
+            }
+            child.ObjectCount++;
+            child.RetainedBytes += bytes;
+            return child;
+        }
+
+        public IReadOnlyList<RetentionGroupNode> BuildChildren()
+        {
+            if (_children.Count == 0)
+            {
+                return [];
+            }
+            var result = new List<RetentionGroupNode>(_children.Count);
+            foreach (RetentionBuilder child in _children.Values)
+            {
+                result.Add(new RetentionGroupNode(child.TypeName, child.ObjectCount, child.RetainedBytes, child.BuildChildren()));
+            }
+            result.Sort(static (a, b) => b.RetainedBytes != a.RetainedBytes
+                ? b.RetainedBytes.CompareTo(a.RetainedBytes)
+                : b.ObjectCount.CompareTo(a.ObjectCount));
+            return result;
+        }
+    }
+
+    /// <summary>
     /// Returns the immediate-dominator chain, root-most object first and target last, excluding the
     /// synthetic root. Returns null when the target is unreachable from GC roots.
     /// </summary>
@@ -249,3 +365,10 @@ public sealed record DominatorTypeStat(
     long Count,
     ulong OwnSize,
     ulong RetainedSize);
+
+/// <summary>A holder type in a grouped dominator-chain retention tree for a target type.</summary>
+public sealed record RetentionGroupNode(
+    string TypeName,
+    long ObjectCount,
+    ulong RetainedBytes,
+    IReadOnlyList<RetentionGroupNode> Children);

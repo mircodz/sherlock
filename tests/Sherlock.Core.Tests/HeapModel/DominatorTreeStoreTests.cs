@@ -98,5 +98,16 @@ public sealed class DominatorTreeStoreTests : IDisposable
         Assert.Equal(2, byType[1].Count);
         Assert.Equal(20UL, byType[1].OwnSize);
         Assert.Equal(120UL, byType[1].RetainedSize);
+
+        var retention = tree.SimilarRetention("App.Payload");
+        Assert.Single(retention);
+        Assert.Equal("App.Session", retention[0].TypeName);
+        Assert.Equal(2, retention[0].ObjectCount);
+        Assert.Equal(100UL, retention[0].RetainedBytes);
+
+        var buckets = g.SizeDistribution("App.Payload");
+        Assert.Equal(7, buckets.Count);
+        Assert.Equal(2, buckets[1].Count); // 50 B falls in 33–64 B
+        Assert.Equal(100UL, buckets[1].TotalBytes);
     }
 }
