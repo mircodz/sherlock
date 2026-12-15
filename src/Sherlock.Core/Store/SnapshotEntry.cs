@@ -19,8 +19,11 @@ public sealed record SnapshotEntry(
     /// <summary>Trigger (<c>throw:Foo</c>), <c>crash</c>, etc. Null for a manual snapshot.</summary>
     public string? Reason { get; init; }
 
-    /// <summary>Whether the bundled provenance carries per-object correlation (a <c>--correlate</c> capture).</summary>
+    /// <summary>Whether the bundled provenance carries per-object correlation (a <c>--mode correlate</c> capture).</summary>
     public bool HasCorrelation { get; init; }
+
+    /// <summary>Whether the bundled allocation profile was captured via EventPipe sampling (~100 KiB) rather than the native profiler.</summary>
+    public bool IsSampled { get; init; }
 
     /// <summary>Whether a provenance container (allocation profile, plus correlation when captured) is bundled.</summary>
     public bool HasAllocations => ProvenancePath is not null;

@@ -11,11 +11,12 @@ namespace Sherlock.CLI;
 /// <summary>Parses and starts runs for both the CLI and REPL.</summary>
 public static class RunLauncher
 {
-    public const string Usage = "run [--profile] [--correlate] [--children] [--include-process <glob>] [--snapshot-on <event>] [--profiler-log <level>] [--] <path> [args...]";
+    public const string Usage = "run [--mode <sample|profile|correlate>] [--children] [--include-process <glob>] [--snapshot-on <trigger>] [--profiler-log <level>] [--] <path> [args...]";
 
     public static RunOptions? Parse(IReadOnlyList<string> args, IAnsiConsole console)
     {
-        bool profile = false, correlate = false, children = false;
+        RunMode mode = RunMode.None;
+        bool children = false;
         string? snapshotOn = null;
         ProfilerLogLevel logLevel = ProfilerLogLevel.Warning;
         var command = new List<string>();
@@ -28,8 +29,23 @@ public static class RunLauncher
             if (forwarding || command.Count > 0) { command.Add(arg); continue; }
             switch (arg)
             {
-                case "--profile": profile = true; break;
-                case "--correlate": correlate = true; break;
+                case "--mode" when i + 1 < args.Count && !args[i + 1].StartsWith("--", StringComparison.Ordinal):
+                    mode = args[++i].ToLowerInvariant() switch
+                    {
+                        "sample" => RunMode.Sample,
+                        "profile" => RunMode.Profile,
+                        "correlate" => RunMode.Correlate,
+                        _ => (RunMode)(-1),
+                    };
+                    if (mode == (RunMode)(-1))
+                    {
+                        Output.Error(console, $"Run mode must be sample, profile, or correlate.");
+                        return null;
+                    }
+                    break;
+                case "--mode":
+                    Output.Error(console, $"[bold]--mode[/] requires a mode: sample, profile, or correlate.");
+                    return null;
                 case "--children": children = true; break;
                 case "--include-process" when i + 1 < args.Count && !args[i + 1].StartsWith("--", StringComparison.Ordinal):
                     includeProcesses.Add(args[++i]);
@@ -68,7 +84,7 @@ public static class RunLauncher
             }
         }
 
-        var options = new RunOptions { Command = command, Profile = profile, Correlate = correlate, CollectChildren = children, IncludeProcesses = includeProcesses, SnapshotOn = snapshotOn, ProfilerLogLevel = logLevel };
+        var options = new RunOptions { Command = command, Mode = mode, CollectChildren = children, IncludeProcesses = includeProcesses, SnapshotOn = snapshotOn, ProfilerLogLevel = logLevel };
         try
         {
             options.Validate();

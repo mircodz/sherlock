@@ -46,6 +46,10 @@ public sealed class RunTarget : IDisposable
     private readonly ConcurrentDictionary<int, RuntimeCounters> _counters = new();
     private readonly ConcurrentDictionary<int, (string Error, DateTimeOffset RetryAt)> _counterFailures = new();
     private static readonly TimeSpan CounterRetryDelay = TimeSpan.FromSeconds(2);
+    private AllocationSampler? _sampler;
+    private readonly Lock _samplerLock = new();
+    private int _samplerSequence;
+    private readonly List<Timer> _timers = [];
     private bool _disposed;
 
     internal SemaphoreSlim DiagnosticsGate => _diagnosticsGate;
@@ -95,6 +99,7 @@ public sealed class RunTarget : IDisposable
         Processes().Where(process => process.IsDotnet && IncludesProcess(process.Pid)).ToList();
 
     public bool HasCorrelation => _correlate;
+    public bool IsSampling => Options.IsSampling;
 
     public IReadOnlyList<string> Features => _control?.Features ?? [];
 
@@ -180,7 +185,7 @@ public sealed class RunTarget : IDisposable
         }
 
         _captureDir = options.OutputDirectory is null ? null : Path.GetFullPath(options.OutputDirectory);
-        if (profilerPath is not null && _captureDir is null)
+        if ((profilerPath is not null || options.IsSampling) && _captureDir is null)
         {
             _captureDir = Directory.CreateTempSubdirectory("sherlock-profile-").FullName;
         }
@@ -202,6 +207,10 @@ public sealed class RunTarget : IDisposable
         {
             ConfigureProfiler(psi, profilerPath, options);
         }
+        else if (options.IsSampling)
+        {
+            _allocationTemplate = Path.Combine(_captureDir!, "allocations.slab");
+        }
 
         _root = Process.Start(psi) ?? throw new DumpAnalysisException($"Failed to start process: {options.Command[0]}");
         if (_allocationTemplate is not null)
@@ -211,6 +220,67 @@ public sealed class RunTarget : IDisposable
         Name = AppName(options.Command);
         _names.TryAdd(_root.Id, Name);
         StartLog();
+        if (options.IsSampling)
+        {
+            StartSampler(_root.Id);
+        }
+        StartTimers(options.TimerTriggers);
+    }
+
+    private void StartSampler(int pid)
+    {
+        _ = Task.Run(() =>
+        {
+            var deadline = Stopwatch.StartNew();
+            while (deadline.Elapsed < TimeSpan.FromSeconds(10) && !_disposed && !HasExited)
+            {
+                try
+                {
+                    AllocationSampler sampler = AllocationSampler.Start(pid);
+                    lock (_samplerLock)
+                    {
+                        if (_disposed)
+                        {
+                            sampler.Dispose();
+                            return;
+                        }
+                        _sampler = sampler;
+                    }
+                    return;
+                }
+                catch (DumpAnalysisException)
+                {
+                    Thread.Sleep(50);
+                }
+            }
+        });
+    }
+
+    private void StartTimers(IReadOnlyList<TimerTrigger> triggers)
+    {
+        foreach (TimerTrigger trigger in triggers)
+        {
+            TimeSpan period = trigger.Repeat ? trigger.Interval : Timeout.InfiniteTimeSpan;
+            var timer = new Timer(_ =>
+            {
+                if (_disposed || HasExited)
+                {
+                    return;
+                }
+                try
+                {
+                    int pid = PrimaryPid;
+                    if (pid > 0 && ProcessLocator.IsAlive(pid))
+                    {
+                        _triggerHits.Enqueue(new RunTrigger(pid, trigger.Spec));
+                    }
+                }
+                catch (DumpAnalysisException)
+                {
+                }
+            }, null, trigger.Interval, period);
+            _timers.Add(timer);
+        }
     }
 
     private static ProcessStartInfo StartInfo(IReadOnlyList<string> command)
@@ -278,9 +348,9 @@ public sealed class RunTarget : IDisposable
             psi.Environment["SHERLOCK_INCLUDE_PROCESSES"] = string.Join('\n', options.IncludeProcesses);
         }
 
-        if (!string.IsNullOrWhiteSpace(options.SnapshotOn))
+        if (options.ProfilerSnapshotOn is { } profilerSnapshotOn)
         {
-            psi.Environment["SHERLOCK_SNAPSHOT_ON"] = options.SnapshotOn;
+            psi.Environment["SHERLOCK_SNAPSHOT_ON"] = profilerSnapshotOn;
         }
         if (options.Correlate)
         {
@@ -405,6 +475,30 @@ public sealed class RunTarget : IDisposable
             return [];
         }
 
+        if (Options.IsSampling)
+        {
+            if (!_seenAllocations.Add(AllocationPath))
+            {
+                return [];
+            }
+            AllocationSampler? sampler;
+            lock (_samplerLock)
+            {
+                sampler = _sampler;
+            }
+            if (sampler is null)
+            {
+                return [];
+            }
+            sampler.Stop();
+            if (sampler.SampleCount == 0)
+            {
+                return [];
+            }
+            sampler.WriteSnapshot(AllocationPath);
+            return [(Pid, AllocationPath)];
+        }
+
         if (!_collectChildren)
         {
             return File.Exists(AllocationPath) && _seenAllocations.Add(AllocationPath) ? [(Pid, AllocationPath)] : [];
@@ -525,6 +619,22 @@ public sealed class RunTarget : IDisposable
     public string CaptureAllocations(int pid, TimeSpan timeout)
     {
         EnsureProcessIncluded(pid);
+        if (Options.IsSampling)
+        {
+            AllocationSampler? sampler;
+            lock (_samplerLock)
+            {
+                sampler = _sampler;
+            }
+            if (sampler is null || sampler.Pid != pid)
+            {
+                throw new DumpAnalysisException($"Process {pid} has no active allocation sampler yet.");
+            }
+            int seq = Interlocked.Increment(ref _samplerSequence);
+            string sampledPath = Path.Combine(_captureDir!, $"sampled-allocations.{pid}.{seq}.slab");
+            sampler.WriteSnapshot(sampledPath);
+            return sampledPath;
+        }
         if (_control is null || !ProcessLocator.IsAlive(pid))
         {
             throw new DumpAnalysisException($"Process {pid} has no live profiler control channel.");
@@ -712,6 +822,16 @@ public sealed class RunTarget : IDisposable
         try
         {
             _disposed = true;
+            foreach (Timer timer in _timers)
+            {
+                timer.Dispose();
+            }
+            _timers.Clear();
+            lock (_samplerLock)
+            {
+                _sampler?.Dispose();
+                _sampler = null;
+            }
             foreach (RuntimeCounters counters in _counters.Values)
             {
                 counters.Dispose();

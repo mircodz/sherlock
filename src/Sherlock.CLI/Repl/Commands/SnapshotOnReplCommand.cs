@@ -34,7 +34,7 @@ public sealed class SnapshotOnReplCommand : IReplCommand
             .LastOrDefault(t => !t.HasExited && t.Features.Contains("snapshot-triggers"));
         if (target is null)
         {
-            Output.Warning(context.Console, $"No live target with trigger support. Start one with [bold]run --correlate -- <app>[/].");
+            Output.Warning(context.Console, $"No live target with trigger support. Start one with [bold]run --mode correlate -- <app>[/].");
             return ReplResult.Failure;
         }
 

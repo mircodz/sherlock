@@ -58,7 +58,7 @@ public sealed class ExportReplCommand : IReplCommand
         string file = FileArg(args);
 
         AllocationProfile profile = context.Snapshot.Allocations
-            ?? throw new DumpAnalysisException("this snapshot has no allocation profile (capture with `run --profile`/`--correlate`).");
+            ?? throw new DumpAnalysisException("this snapshot has no allocation profile (capture with `run --mode sample|profile|correlate`).");
 
         // .dot -> pprof-style call graph (graphviz); anything else -> folded flamegraph.
         if (file.EndsWith(".dot", StringComparison.OrdinalIgnoreCase))

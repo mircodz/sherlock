@@ -36,15 +36,68 @@ public sealed class RunOptionsTests
     {
         var options = new RunOptions
         {
-            Command = ["app", "", "--profile", "--"],
-            Correlate = true,
-            SnapshotOn = "throw:Marker; exit",
+            Command = ["app", "", "--mode", "--"],
+            Mode = RunMode.Correlate,
+            SnapshotOn = "throw:Marker; exit; +10s; every:30s",
             ProfilerLogLevel = ProfilerLogLevel.Off,
         };
         options.Validate();
         Assert.True(options.NeedsProfiler);
         Assert.True(options.SnapshotOnExit);
-        Assert.Equal(new[] { "app", "", "--profile", "--" }, options.Command);
+        Assert.Equal("throw:Marker;exit", options.ProfilerSnapshotOn);
+        Assert.Equal(2, options.TimerTriggers.Count);
+        Assert.Equal(TimeSpan.FromSeconds(10), options.TimerTriggers[0].Interval);
+        Assert.False(options.TimerTriggers[0].Repeat);
+        Assert.Equal(TimeSpan.FromSeconds(30), options.TimerTriggers[1].Interval);
+        Assert.True(options.TimerTriggers[1].Repeat);
+        Assert.Equal(new[] { "app", "", "--mode", "--" }, options.Command);
+    }
+
+    [Fact]
+    public void SampleModeDoesNotNeedNativeProfilerAndAllowsTimerTriggers()
+    {
+        var options = new RunOptions
+        {
+            Command = ["dotnet", "app.dll"],
+            Mode = RunMode.Sample,
+            SnapshotOn = "+5s; every:1m",
+        };
+        options.Validate();
+
+        Assert.True(options.IsSampling);
+        Assert.False(options.NeedsProfiler);
+        Assert.Null(options.ProfilerSnapshotOn);
+        Assert.Equal(2, options.TimerTriggers.Count);
+    }
+
+    [Theory]
+    [InlineData("exit")]
+    [InlineData("throw:System.Exception")]
+    [InlineData("+5s; exit")]
+    public void SampleModeRejectsProfilerOnlyTriggers(string snapshotOn)
+    {
+        var options = new RunOptions { Command = ["app"], Mode = RunMode.Sample, SnapshotOn = snapshotOn };
+        Assert.Throws<ArgumentException>(() => options.Validate());
+    }
+
+    [Theory]
+    [InlineData("+0s")]
+    [InlineData("+abc")]
+    [InlineData("every:0m")]
+    [InlineData("every:")]
+    public void RejectsMalformedTimerTriggers(string snapshotOn)
+    {
+        var options = new RunOptions { Command = ["app"], SnapshotOn = snapshotOn };
+        Assert.Throws<ArgumentException>(() => options.Validate());
+    }
+
+    [Fact]
+    public void TimerOnlySnapshotOnDoesNotRequireNativeProfiler()
+    {
+        var options = new RunOptions { Command = ["app"], SnapshotOn = "+10s" };
+        options.Validate();
+        Assert.False(options.NeedsProfiler);
+        Assert.Single(options.TimerTriggers);
     }
 
     [Fact]

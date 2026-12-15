@@ -19,6 +19,7 @@ public sealed class RunLauncherTests
     }
 
     [Theory]
+    [InlineData("--mode")]
     [InlineData("--snapshot-on")]
     [InlineData("--profiler-log")]
     [InlineData("--include-process")]
@@ -26,7 +27,7 @@ public sealed class RunLauncherTests
     {
         Assert.Null(Parse(option));
         Assert.Null(Parse(option, "--"));
-        Assert.Null(Parse(option, "--profile", "app"));
+        Assert.Null(Parse(option, "--children", "app"));
     }
 
     [Theory]
@@ -44,21 +45,39 @@ public sealed class RunLauncherTests
     [Fact]
     public void DoubleDashForwardsEveryRemainingTokenLiterally()
     {
-        RunOptions options = Assert.IsType<RunOptions>(Parse("--correlate", "--", "--profile", "--snapshot-on", "exit", "--", ""));
-        Assert.Equal(new[] { "--profile", "--snapshot-on", "exit", "--", "" }, options.Command);
+        RunOptions options = Assert.IsType<RunOptions>(Parse("--mode", "correlate", "--", "--mode", "sample", "--snapshot-on", "exit", "--", ""));
+        Assert.Equal(new[] { "--mode", "sample", "--snapshot-on", "exit", "--", "" }, options.Command);
+        Assert.Equal(RunMode.Correlate, options.Mode);
         Assert.True(options.Correlate);
-        Assert.False(options.Profile);
         Assert.Null(options.SnapshotOn);
     }
 
     [Fact]
     public void OptionsAfterTheExecutableBelongToTheTarget()
     {
-        RunOptions options = Assert.IsType<RunOptions>(Parse("--profile", "app", "--correlate", "--snapshot-on", "--", "arg"));
-        Assert.Equal(new[] { "app", "--correlate", "--snapshot-on", "--", "arg" }, options.Command);
-        Assert.True(options.Profile);
+        RunOptions options = Assert.IsType<RunOptions>(Parse("--mode", "profile", "app", "--mode", "correlate", "--snapshot-on", "--", "arg"));
+        Assert.Equal(new[] { "app", "--mode", "correlate", "--snapshot-on", "--", "arg" }, options.Command);
+        Assert.Equal(RunMode.Profile, options.Mode);
         Assert.False(options.Correlate);
         Assert.Null(options.SnapshotOn);
+    }
+
+    [Theory]
+    [InlineData("sample", RunMode.Sample)]
+    [InlineData("PROFILE", RunMode.Profile)]
+    [InlineData("correlate", RunMode.Correlate)]
+    public void ParsesKnownRunModes(string value, RunMode mode)
+    {
+        Assert.Equal(mode, Assert.IsType<RunOptions>(Parse("--mode", value, "app")).Mode);
+    }
+
+    [Theory]
+    [InlineData("invalid")]
+    [InlineData("none")]
+    [InlineData("1")]
+    public void RejectsInvalidRunModes(string value)
+    {
+        Assert.Null(Parse("--mode", value, "app"));
     }
 
     [Theory]

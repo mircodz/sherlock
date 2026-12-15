@@ -1,6 +1,8 @@
 using System;
 using System.IO;
+using System.Threading;
 using Microsoft.Diagnostics.NETCore.Client;
+using Microsoft.Diagnostics.Runtime;
 using Sherlock.Heap;
 
 namespace Sherlock.Core.Collection;
@@ -38,10 +40,20 @@ public static class DumpCollector
         try
         {
             var client = new DiagnosticsClient(pid);
-            client.WriteDump(Map(kind), path, logDumpGeneration: false);
-            if (!File.Exists(path) || new FileInfo(path).Length == 0)
+            const int maxAttempts = 3;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                throw new IOException("the runtime did not produce a non-empty dump");
+                client.WriteDump(Map(kind), path, logDumpGeneration: false);
+                if (!File.Exists(path) || new FileInfo(path).Length == 0)
+                {
+                    throw new IOException("the runtime did not produce a non-empty dump");
+                }
+                if (kind is not (DumpKind.Heap or DumpKind.Full) || attempt == maxAttempts || !IsMidGcDump(path))
+                {
+                    break;
+                }
+                TryDelete(path);
+                Thread.Sleep(50 * attempt);
             }
             if (!OperatingSystem.IsWindows())
             {
@@ -63,6 +75,24 @@ public static class DumpCollector
         }
 
         return path;
+    }
+
+    private static bool IsMidGcDump(string path)
+    {
+        try
+        {
+            using DataTarget target = DataTarget.LoadDump(path);
+            if (target.ClrVersions.Length == 0)
+            {
+                return false;
+            }
+            using ClrRuntime runtime = target.ClrVersions[0].CreateRuntime();
+            return !runtime.Heap.CanWalkHeap;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static DumpType Map(DumpKind kind) => kind switch

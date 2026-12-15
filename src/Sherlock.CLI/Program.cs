@@ -17,7 +17,7 @@ app.Configure(config =>
     config.AddCommand<RunCommand>("run")
         .WithDescription("Run a process to completion, capturing snapshots and exit-time artifacts. Exits with the process's exit code when it fails.")
         .WithExample("run", "--", "./MyApp.dll", "arg1")
-        .WithExample("run", "--correlate", "--snapshot-on", "throw:My.App.FatalException", "--", "./MyApp.dll");
+        .WithExample("run", "--mode", "correlate", "--snapshot-on", "throw:My.App.FatalException", "--", "./MyApp.dll");
     config.AddCommand<TuiCommand>("tui")
         .WithDescription("Explore the snapshot library in an interactive heap-explorer TUI.");
 });

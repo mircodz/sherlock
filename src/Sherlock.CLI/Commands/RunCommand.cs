@@ -30,13 +30,9 @@ public sealed class RunCommand : Command<RunCommand.Settings>
         [Description("Arguments passed to the launched process.")]
         public string[] Args { get; init; } = [];
 
-        [CommandOption("--profile")]
-        [Description("Attach the allocation profiler; capture the exit-time allocation profile.")]
-        public bool Profile { get; init; }
-
-        [CommandOption("--correlate")]
-        [Description("Track per-object allocation provenance (enables whoalloc on snapshots).")]
-        public bool Correlate { get; init; }
+        [CommandOption("--mode <MODE>")]
+        [Description("Allocation tracking mode: sample (~100 KiB EventPipe, low overhead), profile (native, exact + survival), or correlate (native + per-object whoalloc).")]
+        public RunMode Mode { get; init; } = RunMode.None;
 
         [CommandOption("--children")]
         [Description("Also capture allocation profiles for child processes, not just the root.")]
@@ -51,7 +47,7 @@ public sealed class RunCommand : Command<RunCommand.Settings>
         public bool Live { get; init; }
 
         [CommandOption("--snapshot-on <EVENT>")]
-        [Description("Capture on exit or another event, e.g. throw:My.Namespace.Exception.")]
+        [Description("Capture on timer (+10s, every:30s) or profiler event (exit, throw:Type, alloc:Size, heap:Size).")]
         public string? SnapshotOn { get; init; }
 
         [CommandOption("--profiler-log <LEVEL>")]
@@ -72,7 +68,7 @@ public sealed class RunCommand : Command<RunCommand.Settings>
         command.AddRange(settings.Args);
         command.AddRange(context.Remaining.Raw);
 
-        var options = new RunOptions { Command = command, Profile = settings.Profile, Correlate = settings.Correlate, CollectChildren = settings.Children, IncludeProcesses = settings.IncludeProcesses, SnapshotOn = settings.SnapshotOn, ProfilerLogLevel = settings.ProfilerLogLevel };
+        var options = new RunOptions { Command = command, Mode = settings.Mode, CollectChildren = settings.Children, IncludeProcesses = settings.IncludeProcesses, SnapshotOn = settings.SnapshotOn, ProfilerLogLevel = settings.ProfilerLogLevel };
         try
         {
             options.Validate();
@@ -105,7 +101,7 @@ public sealed class RunCommand : Command<RunCommand.Settings>
         }
         else
         {
-            capturesSucceeded = Drain(workspace, console, target, cancellation, waitForArtifacts: options.NeedsProfiler);
+            capturesSucceeded = Drain(workspace, console, target, cancellation, waitForArtifacts: options.NeedsProfiler || options.IsSampling);
         }
 
         if (options.HasProcessFilter)

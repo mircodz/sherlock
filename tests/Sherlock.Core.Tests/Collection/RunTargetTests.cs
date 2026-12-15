@@ -77,7 +77,7 @@ public sealed class RunTargetTests : IDisposable
         var options = new RunOptions
         {
             Command = ["dotnet", "app.dll"],
-            Correlate = true,
+            Mode = RunMode.Correlate,
             SnapshotOn = "throw:Marker; exit",
         };
 

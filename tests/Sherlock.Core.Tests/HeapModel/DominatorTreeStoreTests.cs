@@ -67,4 +67,36 @@ public sealed class DominatorTreeStoreTests : IDisposable
         Assert.Equal(g.Id, loaded.Id);
         Assert.NotEqual(g.Id, DiamondGraph().Id);
     }
+
+    [Fact]
+    public void RetainedByTypeGroupsDistributedHoldersWithoutDoubleCountingNestedTypes()
+    {
+        // root -> Node0 (10) -> Node1 (10) -> Byte[] (100)
+        // root -> SessionA (20) -> PayloadA (50)
+        // root -> SessionB (20) -> PayloadB (50)
+        ulong[] addresses = [0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x6000, 0x7000];
+        uint[] sizes = [10, 10, 100, 20, 50, 20, 50];
+        int[] offsets = [0, 1, 2, 2, 3, 3, 4, 4, 7];
+        int[] edges = [1, 2, 4, 6, 0, 3, 5];
+        int[] typeIds = [0, 0, 1, 2, 3, 2, 3];
+        string[] typeNames = ["App.Node", "System.Byte[]", "App.Session", "App.Payload"];
+        var g = new HeapGraph(addresses, sizes, offsets, edges, typeIds, typeNames);
+
+        using DominatorTree tree = Compute(g);
+        var byType = tree.RetainedByType();
+
+        // Session: 2 instances, 40 own, 140 retained (70 + 70)
+        // Node: 2 nested instances, 20 own, 120 retained (NOT 120 + 110 = 230!)
+        // Byte[]: 1 instance, 100 own, 100 retained
+        // Payload: 2 instances, 100 own, 100 retained
+        Assert.Equal("App.Session", byType[0].TypeName);
+        Assert.Equal(2, byType[0].Count);
+        Assert.Equal(40UL, byType[0].OwnSize);
+        Assert.Equal(140UL, byType[0].RetainedSize);
+
+        Assert.Equal("App.Node", byType[1].TypeName);
+        Assert.Equal(2, byType[1].Count);
+        Assert.Equal(20UL, byType[1].OwnSize);
+        Assert.Equal(120UL, byType[1].RetainedSize);
+    }
 }

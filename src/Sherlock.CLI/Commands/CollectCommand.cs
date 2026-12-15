@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.Threading;
 using Sherlock.CLI.Rendering;
 using Sherlock.Core;
@@ -37,6 +39,10 @@ public sealed class CollectCommand : Command<CollectCommand.Settings>
         [Description("Output dump path. Default: a temp file.")]
         public string? Output { get; init; }
 
+        [CommandOption("--sample <DURATION>")]
+        [Description("Sample allocations (~100 KiB EventPipe) for this duration (e.g. 10s, 1m) before dumping.")]
+        public string? Sample { get; init; }
+
         [CommandOption("-a|--analyze")]
         [Description("Open the collected dump in the interactive analyzer.")]
         public bool Analyze { get; init; }
@@ -62,30 +68,64 @@ public sealed class CollectCommand : Command<CollectCommand.Settings>
             return 1;
         }
 
+        TimeSpan? sampleDuration = null;
+        if (settings.Sample is not null)
+        {
+            if (!RunOptions.TryParseDuration(settings.Sample, out TimeSpan parsed))
+            {
+                Output.Error(console, $"Invalid --sample duration '{settings.Sample}'; use a positive duration like 10s, 500ms, or 2m.");
+                return 1;
+            }
+            if (settings.Output is not null)
+            {
+                Output.Error(console, $"[bold]--sample[/] cannot be combined with [bold]--output[/] (sampled snapshots are stored in the library bundle).");
+                return 1;
+            }
+            sampleDuration = parsed;
+        }
+
         string? sourceName = ProcessLocator.NameOf(pid);
 
+        string? provenancePath = null;
         string path;
         try
         {
+            if (sampleDuration is { } duration)
+            {
+                provenancePath = Path.Combine(Path.GetTempPath(), $"sherlock-sample-{pid}-{Guid.NewGuid():N}.slab");
+                console.Status().Start($"Sampling allocations from pid {pid} for {settings.Sample}…",
+                    _ => AllocationSampler.Collect(pid, duration, provenancePath, cancellation));
+            }
+
             path = console.Status().Start($"Collecting {kind} dump from pid {pid}…",
                 _ => DumpCollector.Collect(pid, kind, settings.Output));
         }
+        catch (OperationCanceledException)
+        {
+            TryDelete(provenancePath);
+            Output.Warning(console, $"Collection cancelled.");
+            return 1;
+        }
         catch (DumpAnalysisException ex)
         {
+            TryDelete(provenancePath);
             Output.Error(console, $"{ex.Message}");
             return 1;
         }
 
         // Own temporary dumps; reference user-chosen paths.
         using Workspace workspace = ReplHost.CreateWorkspace();
-        (Session session, SnapshotEntry entry) = workspace.Store.RegisterStandalone(
-            SessionKind.Collect,
+        Session session = workspace.Store.BeginSession(SessionKind.Collect, sourceName);
+        SnapshotEntry entry = workspace.Store.AddSnapshot(
+            session,
             sourcePath: path,
             moveIntoStore: settings.Output is null,
-            sourceProcess: sourceName,
-            sourcePid: pid);
+            sourcePid: pid,
+            sourceName: sourceName,
+            provenanceSource: provenancePath,
+            sampled: sampleDuration.HasValue);
 
-        Output.Success(console, $"Saved [bold]{entry.Id}[/] [{Palette.Muted}]({ByteSize.Format(entry.SizeBytes)})[/]");
+        Output.Success(console, $"Saved [bold]{entry.Id}[/] [{Palette.Muted}]({ByteSize.Format(entry.TotalSizeBytes)})[/]");
 
         if (settings.Analyze)
         {
@@ -97,6 +137,17 @@ public sealed class CollectCommand : Command<CollectCommand.Settings>
 
         console.MarkupLineInterpolated($"    [{Palette.Muted}]next: sl {entry.Id}[/]");
         return 0;
+    }
+
+    private static void TryDelete(string? path)
+    {
+        if (path is null)
+        {
+            return;
+        }
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static int ListProcesses(IAnsiConsole console)

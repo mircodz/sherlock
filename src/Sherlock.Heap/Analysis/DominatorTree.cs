@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Sherlock.Heap.Analysis;
 
@@ -72,6 +74,88 @@ public sealed class DominatorTree : IDisposable
             nodes.Add(new DominatorGraphNode(node, n.Address, n.TypeName, n.OwnSize, n.RetainedSize, parent == _graph.Root ? null : parent));
         }
         return new DominatorGraph(nodes, TotalReachableBytes);
+    }
+
+    /// <summary>
+    /// Aggregates reachable objects and retained bytes by type in one DFS over the dominator tree, largest
+    /// retained size first. Nested instances of the same type are counted once toward that type's retained size,
+    /// so recursive structures (such as linked lists) are never double-counted.
+    /// </summary>
+    public IReadOnlyList<DominatorTypeStat> RetainedByType(CancellationToken cancellationToken = default)
+    {
+        int typeCount = _graph.TypeNames.Length;
+        if (typeCount == 0 || ObjectCount == 0)
+        {
+            return [];
+        }
+
+        ReadOnlySpan<int> typeIds = _graph.TypeIds.Span;
+        ReadOnlySpan<uint> sizes = _graph.Sizes.Span;
+        ReadOnlySpan<ulong> retained = _result.Retained.Span;
+        ReadOnlySpan<long> childOffsets = _result.ChildOffsets.Span;
+        ReadOnlySpan<int> children = _result.Children.Span;
+
+        var counts = new long[typeCount];
+        var ownBytes = new ulong[typeCount];
+        var retainedBytes = new ulong[typeCount];
+        var depthByType = new int[typeCount];
+
+        // Iterative DFS: each frame holds (node, next child slot, typeId or -1 for the synthetic root).
+        int root = _graph.Root;
+        var stack = new List<(int Node, long Next, int TypeId)>(64) { (root, childOffsets[root], -1) };
+        int visited = 0;
+        while (stack.Count > 0)
+        {
+            int topIdx = stack.Count - 1;
+            (int node, long next, int typeId) = stack[topIdx];
+            long end = childOffsets[node + 1];
+            if (next < end)
+            {
+                stack[topIdx] = (node, next + 1, typeId);
+                int child = children[(int)next];
+                if ((++visited & 0xffff) == 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+                int childType = typeIds[child];
+                counts[childType]++;
+                ownBytes[childType] += sizes[child] != uint.MaxValue ? sizes[child] : _graph.SizeOf(child);
+                if (depthByType[childType] == 0)
+                {
+                    retainedBytes[childType] += retained[child];
+                }
+                depthByType[childType]++;
+                stack.Add((child, childOffsets[child], childType));
+            }
+            else
+            {
+                if (typeId >= 0)
+                {
+                    depthByType[typeId]--;
+                }
+                stack.RemoveAt(topIdx);
+            }
+        }
+
+        var merged = new Dictionary<string, (long Count, ulong Own, ulong Retained)>(StringComparer.Ordinal);
+        string[] names = _graph.TypeNames;
+        for (int t = 0; t < typeCount; t++)
+        {
+            if (counts[t] == 0)
+            {
+                continue;
+            }
+            ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(merged, names[t], out _);
+            entry = (entry.Count + counts[t], entry.Own + ownBytes[t], entry.Retained + retainedBytes[t]);
+        }
+
+        var stats = new List<DominatorTypeStat>(merged.Count);
+        foreach (KeyValuePair<string, (long Count, ulong Own, ulong Retained)> kv in merged)
+        {
+            stats.Add(new DominatorTypeStat(kv.Key, kv.Value.Count, kv.Value.Own, kv.Value.Retained));
+        }
+        stats.Sort(static (a, b) => b.RetainedSize != a.RetainedSize ? b.RetainedSize.CompareTo(a.RetainedSize) : b.OwnSize.CompareTo(a.OwnSize));
+        return stats;
     }
 
     /// <summary>
@@ -158,3 +242,10 @@ public sealed record DominatorGraphNode(
 public sealed record DominatorGraph(
     IReadOnlyList<DominatorGraphNode> Nodes,
     ulong TotalReachableBytes);
+
+/// <summary>Reachable instances and retained bytes aggregated for one managed type.</summary>
+public sealed record DominatorTypeStat(
+    string TypeName,
+    long Count,
+    ulong OwnSize,
+    ulong RetainedSize);
