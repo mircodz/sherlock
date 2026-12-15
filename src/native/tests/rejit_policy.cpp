@@ -41,6 +41,8 @@ TEST(RejitPolicy, ExcludesTheLocalFunctionsOfJitHelpers) {
     // .NET 10's GC poll worker: rewritten, each of its calls polled for the GC again until the stack overflowed.
     for (const auto& [type, method] : {
              std::pair{"System.Threading.Thread", "<PollGC>g__PollGCWorker|67_0"},
+             std::pair{"System.Threading.Thread", "<PollGC>g__PollGCWorker|70_0"},
+             std::pair{"System.Threading.Thread", "PollGCWorker"},
              std::pair{"System.TypedReference", "<GetRefAny>g__ThrowInvalidCastException|2_0"},
          }) {
         EXPECT_NE(rejit::rejection("System.Private.CoreLib", type, method), nullptr) << type << "." << method;
