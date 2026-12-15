@@ -91,6 +91,7 @@ constexpr std::pair<std::string_view, std::string_view> kJitHelpers[] = {
     {"System.Threading.Monitor", "Exit"},
     {"System.Threading.Monitor", "ExitIfLockTaken"},
     {"System.Threading.Thread", "PollGC"},
+    {"System.Threading.Thread", "PollGCWorker"},
     {"System.TypedReference", "GetRefAny"},
 };
 
