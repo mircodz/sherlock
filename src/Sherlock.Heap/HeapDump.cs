@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Diagnostics.Runtime;
 using Sherlock.Heap.Analysis;
@@ -70,13 +72,7 @@ public sealed class HeapDump : IDisposable
         try
         {
             path = Path.GetFullPath(path);
-            dataTarget = DataTarget.LoadDump(path);
-            if (dataTarget.ClrVersions.Length == 0)
-            {
-                throw new DumpAnalysisException("No .NET runtime was found in this dump. Sherlock analyzes managed CLR dumps.");
-            }
-            ClrInfo clrInfo = dataTarget.ClrVersions[0];
-            ClrRuntime runtime = clrInfo.CreateRuntime();
+            (dataTarget, ClrInfo clrInfo, ClrRuntime runtime) = LoadRuntime(path);
             if (ownsCache)
             {
                 cacheDirectory = CreateTempCacheDirectory();
@@ -222,6 +218,98 @@ public sealed class HeapDump : IDisposable
         if (_ownsCacheDirectory)
         {
             TryDeleteDirectory(CacheDirectory);
+        }
+    }
+
+    private static (DataTarget DataTarget, ClrInfo ClrInfo, ClrRuntime Runtime) LoadRuntime(string dumpPath)
+    {
+        // Try local DACs first with symbol-server downloads disabled so offline machines never hang or fail
+        // contacting msdl.microsoft.com when the matching runtime is already on disk.
+        DataTarget offline = DataTarget.LoadDump(dumpPath, new DataTargetOptions { SymbolPaths = [] });
+        try
+        {
+            if (offline.ClrVersions.Length == 0)
+            {
+                throw new DumpAnalysisException("No .NET runtime was found in this dump. Sherlock analyzes managed CLR dumps.");
+            }
+            ClrInfo clrInfo = offline.ClrVersions[0];
+            if (TryCreateLocalRuntime(clrInfo, dumpPath) is { } localRuntime)
+            {
+                return (offline, clrInfo, localRuntime);
+            }
+        }
+        catch
+        {
+            offline.Dispose();
+            throw;
+        }
+        offline.Dispose();
+
+        // Cross-machine dump whose DAC isn't installed locally: fall back to ClrMD's symbol cache/server.
+        DataTarget online = DataTarget.LoadDump(dumpPath);
+        try
+        {
+            if (online.ClrVersions.Length == 0)
+            {
+                throw new DumpAnalysisException("No .NET runtime was found in this dump. Sherlock analyzes managed CLR dumps.");
+            }
+            ClrInfo clrInfo = online.ClrVersions[0];
+            return (online, clrInfo, clrInfo.CreateRuntime());
+        }
+        catch
+        {
+            online.Dispose();
+            throw;
+        }
+    }
+
+    internal static ClrRuntime? TryCreateLocalRuntime(ClrInfo clrInfo, string dumpPath)
+    {
+        foreach (string dacPath in LocalDacCandidates(clrInfo, dumpPath))
+        {
+            try
+            {
+                return clrInfo.CreateRuntime(dacPath, ignoreMismatch: false);
+            }
+            catch
+            {
+                // Version/architecture mismatch or unreadable DAC: try the next candidate.
+            }
+        }
+        return null;
+    }
+
+    internal static IEnumerable<string> LocalDacCandidates(ClrInfo clrInfo, string dumpPath)
+    {
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        string? moduleDir = Path.GetDirectoryName(clrInfo.ModuleInfo.FileName);
+        string? dumpDir = Path.GetDirectoryName(dumpPath);
+        string runtimeDir = RuntimeEnvironment.GetRuntimeDirectory();
+
+        foreach (DebugLibraryInfo lib in clrInfo.DebuggingLibraries.Where(l => l.Kind == DebugLibraryKind.Dac && !string.IsNullOrEmpty(l.FileName)))
+        {
+            string fileName = lib.FileName;
+            if (Path.IsPathRooted(fileName))
+            {
+                if (seen.Add(fileName) && File.Exists(fileName))
+                {
+                    yield return fileName;
+                }
+                fileName = Path.GetFileName(fileName);
+            }
+
+            foreach (string? dir in new[] { moduleDir, dumpDir, runtimeDir })
+            {
+                if (string.IsNullOrEmpty(dir))
+                {
+                    continue;
+                }
+                string candidate = Path.Combine(dir, fileName);
+                if (seen.Add(candidate) && File.Exists(candidate))
+                {
+                    yield return candidate;
+                }
+            }
         }
     }
 

@@ -81,13 +81,14 @@ public static class DumpCollector
     {
         try
         {
-            using DataTarget target = DataTarget.LoadDump(path);
+            using DataTarget target = DataTarget.LoadDump(path, new DataTargetOptions { SymbolPaths = [] });
             if (target.ClrVersions.Length == 0)
             {
                 return false;
             }
-            using ClrRuntime runtime = target.ClrVersions[0].CreateRuntime();
-            return !runtime.Heap.CanWalkHeap;
+            ClrInfo clrInfo = target.ClrVersions[0];
+            using ClrRuntime? runtime = HeapDump.TryCreateLocalRuntime(clrInfo, path);
+            return runtime is not null && !runtime.Heap.CanWalkHeap;
         }
         catch
         {
