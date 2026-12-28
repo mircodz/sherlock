@@ -70,7 +70,8 @@ jobs:
       - name: Download packages
         uses: actions/download-artifact@v4
         with:
-          name: nupkgs
+          pattern: sherlock-*-nupkg
+          merge-multiple: true
           path: ${{ env.OUT_DIR }}
 
       - name: Verify packages

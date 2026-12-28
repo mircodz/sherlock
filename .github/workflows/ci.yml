@@ -135,12 +135,29 @@ jobs:
           find src/Sherlock.CLI/runtimes -type f
 
       - name: Pack
-        run: |
-          dotnet pack src/Sherlock.CLI -c Release -o artifacts
-          dotnet pack src/Sherlock.Heap -c Release -o artifacts -p:ContinuousIntegrationBuild=true
+        run: dotnet pack src/Sherlock.CLI -c Release -o artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sherlock-tools-nupkg
+          path: artifacts/*.nupkg
+
+  # It has no native code, so it doesn't wait for the native builds.
+  pack-library:
+    name: pack library
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Pack
+        run: dotnet pack src/Sherlock.Heap -c Release -o artifacts -p:ContinuousIntegrationBuild=true
 
       # From outside the repository, as a user would.
-      - name: Use the Sherlock.Heap package
+      - name: Use the package
         run: |
           cd "$(mktemp -d)"
           cat > heap.cs <<EOF
@@ -158,5 +175,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: nupkgs
+          name: sherlock-heap-nupkg
           path: artifacts/*.nupkg
