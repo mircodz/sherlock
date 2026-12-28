@@ -10,7 +10,6 @@ using Cellar.Widgets.Charts.Trees;
 using Sherlock.CLI.Tui;
 using Sherlock.Core;
 using Sherlock.Heap;
-using Sherlock.Heap.Analysis;
 using Xunit;
 
 namespace Sherlock.CLI.Tests;

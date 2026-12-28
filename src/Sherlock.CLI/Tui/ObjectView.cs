@@ -10,7 +10,6 @@ using Cellar.Widgets.Charts.Trees;
 using Sherlock.Core;
 using Sherlock.Core.Profiling;
 using Sherlock.Heap;
-using Sherlock.Heap.Analysis;
 using static Sherlock.CLI.Tui.ViewFormatting;
 
 namespace Sherlock.CLI.Tui;

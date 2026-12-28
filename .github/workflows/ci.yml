@@ -135,9 +135,28 @@ jobs:
           find src/Sherlock.CLI/runtimes -type f
 
       - name: Pack
-        run: dotnet pack src/Sherlock.CLI -c Release -o artifacts
+        run: |
+          dotnet pack src/Sherlock.CLI -c Release -o artifacts
+          dotnet pack src/Sherlock.Heap -c Release -o artifacts -p:ContinuousIntegrationBuild=true
+
+      # From outside the repository, as a user would.
+      - name: Use the Sherlock.Heap package
+        run: |
+          cd "$(mktemp -d)"
+          cat > heap.cs <<EOF
+          #:property PublishAot=false
+          #:property RestoreAdditionalProjectSources=$GITHUB_WORKSPACE/artifacts
+          #:package Sherlock.Heap@$(cat "$GITHUB_WORKSPACE/version")
+          using Microsoft.Diagnostics.NETCore.Client;
+          using Sherlock.Heap;
+
+          new DiagnosticsClient(Environment.ProcessId).WriteDump(DumpType.WithHeap, "heap.dmp");
+          using HeapDump dump = HeapDump.Open("heap.dmp");
+          Console.WriteLine(dump.Dominators.TopDominators(1)[0]);
+          EOF
+          dotnet run heap.cs
 
       - uses: actions/upload-artifact@v4
         with:
-          name: sherlock-tools-nupkg
+          name: nupkgs
           path: artifacts/*.nupkg

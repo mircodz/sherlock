@@ -10,9 +10,9 @@ namespace Sherlock.Core.Tests.HeapModel;
 public sealed class HeapGraphInstanceTests
 {
     private static HeapGraph SampleGraph() =>
-        new(new ulong[] { 0x1000, 0x2000, 0x3000, 0x4000, 0x5000 },
-            new uint[] { 24, 80, 160, 40, 64 }, new int[7], [],
-            new int[] { 0, 1, 2, 1, 3 },
+        TestGraph.Create([0x1000, 0x2000, 0x3000, 0x4000, 0x5000],
+            [24, 80, 160, 40, 64], new int[7], [],
+            [0, 1, 2, 1, 3],
             ["System.String", "App.Order", "App.Order[]", "App.Order"],
             freeBytes: 1024, freeCount: 2);
 
@@ -84,8 +84,7 @@ public sealed class HeapGraphInstanceTests
     [Fact]
     public void EmptyTypedGraphReturnsAnEmptyListing()
     {
-        using var graph = new HeapGraph(Array.Empty<ulong>(), Array.Empty<uint>(), new int[2], [],
-            Array.Empty<int>(), ["App.Order"]);
+        using var graph = TestGraph.Create([], [], new int[2], [], [], ["App.Order"]);
 
         InstanceListing result = graph.ListInstances("Order");
 
@@ -95,23 +94,23 @@ public sealed class HeapGraphInstanceTests
     }
 
     [Fact]
-    public void EqualSizesKeepTheFirstMatchingObjects()
+    public void OfEqualSizesTheLowestAddressesComeFirst()
     {
-        using var graph = new HeapGraph(new ulong[] { 0x1000, 0x2000, 0x3000 },
-            new uint[] { 24, 24, 24 }, new int[5], [], new int[3], ["App.Order"]);
+        using var graph = TestGraph.Create([0x1000, 0x2000, 0x3000, 0x4000],
+            [24, 24, 32, 24], new int[6], [], new int[4], ["App.Order"]);
 
-        InstanceListing result = graph.ListInstances("Order", 2);
+        InstanceListing result = graph.ListInstances("Order", 3);
 
-        Assert.Equal(new ulong[] { 0x1000, 0x2000 }, result.Instances.Select(o => o.Address).Order());
-        Assert.Equal(3, result.TotalMatched);
-        Assert.Equal(72UL, result.TotalMatchedSize);
+        Assert.Equal([0x3000, 0x1000, 0x2000], result.Instances.Select(o => o.Address));
+        Assert.Equal(4, result.TotalMatched);
+        Assert.Equal(104UL, result.TotalMatchedSize);
     }
 
     [Fact]
     public void TotalSizeDoesNotOverflowTheSizeColumn()
     {
-        using var graph = new HeapGraph(new ulong[] { 0x1000, 0x2000 },
-            new uint[] { uint.MaxValue - 1, uint.MaxValue - 1 }, new int[4], [], new int[2], ["App.Order"]);
+        using var graph = TestGraph.Create([0x1000, 0x2000],
+            [uint.MaxValue - 1, uint.MaxValue - 1], new int[4], [], new int[2], ["App.Order"]);
 
         InstanceListing result = graph.ListInstances("Order", 1);
 
@@ -126,7 +125,7 @@ public sealed class HeapGraphInstanceTests
         using var tmp = new TempDir();
         using HeapGraph graph = SampleGraph();
         string path = tmp.File();
-        HeapGraphStore.Save(path, graph);
+        TestGraph.Save(path, graph);
         using HeapGraph loaded = Assert.IsType<HeapGraph>(HeapGraphStore.Load(path));
 
         InstanceListing expected = graph.ListInstances("Order", 3);
@@ -187,7 +186,7 @@ public sealed class HeapGraphInstanceTests
             addresses[i] = 0x1000 + (ulong)i * 256;
             sizes[i] = (uint)(24 + i % 128);
         }
-        using var graph = new HeapGraph(addresses, sizes, new int[count + 2], [], new int[count], ["App.Order"]);
+        using var graph = TestGraph.Create(addresses, sizes, new int[count + 2], [], new int[count], ["App.Order"]);
         graph.ListInstances("Order", 20);
 
         long before = GC.GetAllocatedBytesForCurrentThread();

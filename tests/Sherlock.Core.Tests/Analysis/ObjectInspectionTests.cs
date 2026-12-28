@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using Sherlock.Heap;
 using Sherlock.Heap.Analysis;
 
 namespace Sherlock.Core.Tests.Analysis;

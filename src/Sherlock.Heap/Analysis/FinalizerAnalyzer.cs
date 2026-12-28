@@ -7,17 +7,17 @@ using Microsoft.Diagnostics.Runtime;
 namespace Sherlock.Heap.Analysis;
 
 /// <summary>Summarizes objects still registered for finalization, grouped by type.</summary>
-public sealed class FinalizerAnalyzer(HeapDump dump)
+internal static class FinalizerAnalyzer
 {
-    public FinalizerReport Analyze(CancellationToken cancellation = default)
+    public static FinalizerReport Analyze(ClrRuntime runtime, CancellationToken cancellationToken)
     {
         var byType = new Dictionary<string, (long Count, ulong Bytes)>(StringComparer.Ordinal);
         long total = 0;
         ulong totalBytes = 0;
 
-        foreach (ClrObject obj in dump.Runtime.Heap.EnumerateFinalizableObjects())
+        foreach (ClrObject obj in runtime.Heap.EnumerateFinalizableObjects())
         {
-            cancellation.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             if (obj.Type is not { } type)
             {
                 continue;

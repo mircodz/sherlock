@@ -2,7 +2,6 @@ using System.Collections.Generic;
 using Sherlock.CLI.Rendering;
 using Sherlock.Core;
 using Sherlock.Heap;
-using Sherlock.Heap.Analysis;
 using Spectre.Console;
 
 namespace Sherlock.CLI.Repl.Commands;
@@ -22,7 +21,7 @@ public sealed class RetainedReplCommand : IReplCommand
         ulong address = Args.Address(args, 0, Usage);
 
         DominatorTree tree = context.Console.Status()
-            .Start("Building dominator tree…", _ => context.Snapshot.Heap.GetDominatorTree(context.Cancellation));
+            .Start("Building dominator tree…", _ => context.Snapshot.Heap.GetDominators(context.Cancellation));
 
         DominatorNode? node = tree.Find(address);
         if (node is null)

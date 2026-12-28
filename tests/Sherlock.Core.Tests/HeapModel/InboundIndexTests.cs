@@ -32,7 +32,7 @@ public sealed class InboundIndexTests : IDisposable
             edges.AddRange(successors[i]);
         }
         offsets[n + 1] = edges.Count;
-        return new HeapGraph(Enumerable.Range(0, n).Select(i => 0x1000UL + (ulong)i * 0x20).ToArray(), new uint[n], offsets, edges.ToArray());
+        return TestGraph.Create(Enumerable.Range(0, n).Select(i => 0x1000UL + (ulong)i * 0x20).ToArray(), new uint[n], offsets, edges.ToArray());
     }
 
     [Fact]

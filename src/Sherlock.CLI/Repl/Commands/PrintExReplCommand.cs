@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using System.Threading;
 using Sherlock.CLI.Rendering;
 using Sherlock.Core;
-using Sherlock.Heap.Analysis;
+using Sherlock.Heap;
 using Spectre.Console;
 
 namespace Sherlock.CLI.Repl.Commands;

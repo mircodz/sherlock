@@ -7,12 +7,12 @@ using Microsoft.Diagnostics.Runtime;
 namespace Sherlock.Heap.Analysis;
 
 /// <summary>Lists runtime structure: loaded modules and GC heap segments.</summary>
-public sealed class RuntimeAnalyzer(HeapDump dump)
+internal static class RuntimeAnalyzer
 {
-    public IReadOnlyList<ModuleInfo> GetModules()
+    public static IReadOnlyList<ModuleInfo> GetModules(ClrRuntime runtime)
     {
         var modules = new List<ModuleInfo>();
-        foreach (ClrModule module in dump.Runtime.EnumerateModules())
+        foreach (ClrModule module in runtime.EnumerateModules())
         {
             modules.Add(new ModuleInfo(
                 Name: module.Name ?? "<dynamic>",
@@ -26,10 +26,10 @@ public sealed class RuntimeAnalyzer(HeapDump dump)
             .ToList();
     }
 
-    public IReadOnlyList<SegmentInfo> GetSegments()
+    public static IReadOnlyList<SegmentInfo> GetSegments(ClrRuntime runtime)
     {
         var segments = new List<SegmentInfo>();
-        foreach (ClrSegment segment in dump.Runtime.Heap.Segments)
+        foreach (ClrSegment segment in runtime.Heap.Segments)
         {
             segments.Add(new SegmentInfo(
                 Start: segment.Start,
@@ -44,10 +44,10 @@ public sealed class RuntimeAnalyzer(HeapDump dump)
             .ToList();
     }
 
-    public HeapGenerations GetGenerations()
+    public static HeapGenerations GetGenerations(ClrRuntime runtime)
     {
         ulong gen0 = 0, gen1 = 0, gen2 = 0, large = 0, pinned = 0, frozen = 0;
-        foreach (ClrSegment segment in dump.Runtime.Heap.Segments)
+        foreach (ClrSegment segment in runtime.Heap.Segments)
         {
             switch (segment.Kind)
             {

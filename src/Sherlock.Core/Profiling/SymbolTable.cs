@@ -35,7 +35,7 @@ public sealed class SymbolTable
     private static readonly SectionType[] Sections =
         [SectionType.Strings, SectionType.Modules, SectionType.Methods, SectionType.Types, SectionType.Stacks, SectionType.StackFrames];
 
-    public static SymbolTable Read(SlabFile slab)
+    internal static SymbolTable Read(SlabFile slab)
     {
         foreach (SectionType section in Sections)
         {
@@ -140,7 +140,7 @@ public sealed class SymbolTable
     }
 }
 
-/// <summary>Builds the symbol sections, as the native profiler does; Sherlock writes profiles only in tests.</summary>
+/// <summary>Builds the symbol sections, as the native profiler does.</summary>
 public sealed class SymbolWriter
 {
     private readonly List<byte> _strings = [];
@@ -215,7 +215,7 @@ public sealed class SymbolWriter
         return id;
     }
 
-    public void WriteTo(ContainerWriter w)
+    internal void WriteTo(ContainerWriter w)
     {
         var stacks = new StackRecord[_stacks.Count];
         var pool = new List<uint>();

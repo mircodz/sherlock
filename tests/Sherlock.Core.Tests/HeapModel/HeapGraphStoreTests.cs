@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.Diagnostics.Runtime;
@@ -26,21 +27,21 @@ public sealed class HeapGraphStoreTests : IDisposable
         uint[] sizes = [16, 24, 24, 48];
         int[] offsets = [0, 2, 3, 4, 4, 5];
         int[] edges = [1, 2, 3, 3, 0];
-        return new HeapGraph(addresses, sizes, offsets, edges);
+        return TestGraph.Create(addresses, sizes, offsets, edges);
     }
 
     [Fact]
     public void RoundTrips_StructurallyIdentical()
     {
         HeapGraph original = SampleGraph();
-        HeapGraphStore.Save(_path, original);
+        TestGraph.Save(_path, original);
         HeapGraph? loaded = HeapGraphStore.Load(_path);
 
         Assert.NotNull(loaded);
         Assert.Equal(original.Addresses.ToArray(), loaded!.Addresses.ToArray());
         Assert.Equal(original.Sizes.ToArray(), loaded.Sizes.ToArray());
         Assert.Equal(original.Offsets.ToArray(), loaded.Offsets.ToArray());
-        Assert.Equal(original.Edges.ToArray(), loaded.Edges.ToArray());
+        Assert.Equal(TestGraph.Edges(original), TestGraph.Edges(loaded));
         Assert.Equal(original.ObjectCount, loaded.ObjectCount);
         Assert.Equal(original.Root, loaded.Root);
         Assert.Equal(original.NodeCount, loaded.NodeCount);
@@ -49,7 +50,7 @@ public sealed class HeapGraphStoreTests : IDisposable
     [Fact]
     public void RoundTrips_SuccessorsPreserved()
     {
-        HeapGraphStore.Save(_path, SampleGraph());
+        TestGraph.Save(_path, SampleGraph());
         HeapGraph loaded = HeapGraphStore.Load(_path)!;
 
         Assert.Equal([1, 2], loaded.Successors(0).ToArray());
@@ -62,13 +63,12 @@ public sealed class HeapGraphStoreTests : IDisposable
     [Fact]
     public void LoadedColumnsStayInTheMapping()
     {
-        HeapGraphStore.Save(_path, SampleGraph());
+        TestGraph.Save(_path, SampleGraph());
         using HeapGraph loaded = HeapGraphStore.Load(_path)!;
 
         Assert.True(MemoryMarshal.TryGetMemoryManager(loaded.Addresses, out PointerMemory<ulong>? _));
         Assert.True(MemoryMarshal.TryGetMemoryManager(loaded.Sizes, out PointerMemory<uint>? _));
         Assert.True(MemoryMarshal.TryGetMemoryManager(loaded.Offsets, out PointerMemory<long>? _));
-        Assert.True(MemoryMarshal.TryGetMemoryManager(loaded.Edges.Parts()[0], out PointerMemory<int>? _));
         Assert.True(MemoryMarshal.TryGetMemoryManager(loaded.Roots, out PointerMemory<HeapRootRecord>? _));
     }
 
@@ -90,12 +90,12 @@ public sealed class HeapGraphStoreTests : IDisposable
         var graph = new HeapGraph(Guid.NewGuid(), addresses, sizes, new LargeSize[] { new(1, large) }, offsets,
             new EdgeColumn(Array.Empty<int>()), new[] { 0, 1 }, ["App.Small", "System.Int64[]"], 0, 0, Array.Empty<HeapRootRecord>());
 
-        HeapGraphStore.Save(_path, graph);
+        TestGraph.Save(_path, graph);
         using HeapGraph loaded = HeapGraphStore.Load(_path)!;
 
         Assert.Equal(24UL, loaded.SizeOf(0));
         Assert.Equal(large, loaded.SizeOf(1));
-        Assert.Equal(large, Array.Find(loaded.Histogram(), h => h.TypeName == "System.Int64[]").TotalSize);
+        Assert.Equal(large, loaded.Histogram().Single(h => h.TypeName == "System.Int64[]").TotalSize);
         InstanceListing listing = loaded.ListInstances(".", 1);
         Assert.Equal(large, Assert.Single(listing.Instances).Size);
         Assert.Equal(large + 24, listing.TotalMatchedSize);
@@ -121,7 +121,7 @@ public sealed class HeapGraphStoreTests : IDisposable
         var original = new HeapGraph(Guid.NewGuid(), graph.Addresses, graph.Sizes, default, graph.Offsets, graph.Edges,
             graph.TypeIds, graph.TypeNames, 0, 0, roots);
 
-        HeapGraphStore.Save(_path, original);
+        TestGraph.Save(_path, original);
         using HeapGraph loaded = HeapGraphStore.Load(_path)!;
 
         Assert.Equal(2, loaded.Roots.Length);
@@ -134,7 +134,7 @@ public sealed class HeapGraphStoreTests : IDisposable
     [Fact]
     public void RoundTrips_AddressLookupPreserved()
     {
-        HeapGraphStore.Save(_path, SampleGraph());
+        TestGraph.Save(_path, SampleGraph());
         HeapGraph loaded = HeapGraphStore.Load(_path)!;
 
         Assert.Equal(0, loaded.IndexOf(0x1000));
@@ -147,7 +147,7 @@ public sealed class HeapGraphStoreTests : IDisposable
     public void LoadedGraph_IsMmapBacked_StaysValidUntilDisposed()
     {
         // Edge chunks borrow the slab mapping; the graph owns its lifetime.
-        HeapGraphStore.Save(_path, SampleGraphWithTypes());
+        TestGraph.Save(_path, SampleGraphWithTypes());
         HeapGraph loaded = HeapGraphStore.Load(_path)!;
 
         Assert.Equal([0x1000, 0x2000, 0x3000, 0x4000], loaded.Addresses.ToArray());
@@ -164,13 +164,13 @@ public sealed class HeapGraphStoreTests : IDisposable
     public void EmptyGraph_RoundTrips()
     {
         // No objects: Offsets is [root_start, end] = [0, 0], no edges.
-        var empty = new HeapGraph((ulong[])[], (uint[])[], (int[])[0, 0], (int[])[]);
-        HeapGraphStore.Save(_path, empty);
+        var empty = TestGraph.Create([], [], [0, 0], []);
+        TestGraph.Save(_path, empty);
         HeapGraph loaded = HeapGraphStore.Load(_path)!;
 
         Assert.Equal(0, loaded.ObjectCount);
         Assert.True(loaded.Addresses.IsEmpty);
-        Assert.Equal(0, loaded.Edges.Count);
+        Assert.Empty(TestGraph.Edges(loaded));
     }
 
     [Fact]
@@ -189,13 +189,13 @@ public sealed class HeapGraphStoreTests : IDisposable
         int[] edges = [1, 2, 3, 3, 0];
         int[] typeIds = [0, 1, 1, 2];               // obj0=String, obj1/2=Node, obj3=Byte[]
         string[] typeNames = ["System.String", "MyApp.Node", "System.Byte[]"];
-        return new HeapGraph(addresses, sizes, offsets, edges, typeIds, typeNames);
+        return TestGraph.Create(addresses, sizes, offsets, edges, typeIds, typeNames);
     }
 
     [Fact]
     public void RoundTrips_TypeColumnPreserved()
     {
-        HeapGraphStore.Save(_path, SampleGraphWithTypes());
+        TestGraph.Save(_path, SampleGraphWithTypes());
         HeapGraph loaded = HeapGraphStore.Load(_path)!;
 
         Assert.Equal([0, 1, 1, 2], loaded.TypeIds.ToArray());
@@ -208,7 +208,7 @@ public sealed class HeapGraphStoreTests : IDisposable
     [Fact]
     public void GraphBuiltWithoutTypesHasOneUnknownType()
     {
-        HeapGraphStore.Save(_path, SampleGraph());
+        TestGraph.Save(_path, SampleGraph());
         HeapGraph loaded = HeapGraphStore.Load(_path)!;
 
         Assert.Equal(["<unknown>"], loaded.TypeNames);
@@ -219,7 +219,7 @@ public sealed class HeapGraphStoreTests : IDisposable
     public void Histogram_FromTypeColumn_IsCorrect()
     {
         HeapGraph g = SampleGraphWithTypes();
-        var byName = System.Linq.Enumerable.ToDictionary(g.Histogram(), h => h.TypeName);
+        var byName = g.Histogram().ToDictionary(h => h.TypeName);
         Assert.Equal((1L, 16u), (byName["System.String"].Count, byName["System.String"].TotalSize));
         Assert.Equal((2L, 48u), (byName["MyApp.Node"].Count, byName["MyApp.Node"].TotalSize)); // 24+24
         Assert.Equal((1L, 48u), (byName["System.Byte[]"].Count, byName["System.Byte[]"].TotalSize));
@@ -228,7 +228,16 @@ public sealed class HeapGraphStoreTests : IDisposable
     [Fact]
     public void Histogram_CountsUntypedObjectsAsUnknown()
     {
-        Assert.Equal(("<unknown>", 4L, 112UL), Assert.Single(SampleGraph().Histogram()));
+        Assert.Equal(new HeapTypeStat("<unknown>", 4, 112), Assert.Single(SampleGraph().Histogram()));
+    }
+
+    // Two assemblies or load contexts can each define a type of one name, and each gets a type id of its own.
+    [Fact]
+    public void Histogram_ListsTypesSharingANameOnce()
+    {
+        using HeapGraph g = TestGraph.Create([0x1000, 0x2000, 0x3000], [16, 24, 100], new int[5], [], [0, 1, 2], ["App.Order", "App.Order", "App.Cart"]);
+
+        Assert.Equal([new HeapTypeStat("App.Cart", 1, 100), new HeapTypeStat("App.Order", 2, 40)], g.Histogram());
     }
 
     [Fact]
@@ -239,15 +248,15 @@ public sealed class HeapGraphStoreTests : IDisposable
         uint[] sizes = [16, 24];
         int[] offsets = [0, 0, 0, 0];
         int[] edges = [];
-        var g = new HeapGraph(addresses, sizes, offsets, edges, (int[])[0, 0], ["MyApp.Node"],
+        var g = TestGraph.Create(addresses, sizes, offsets, edges, [0, 0], ["MyApp.Node"],
             freeBytes: 4096, freeCount: 7);
 
-        HeapGraphStore.Save(_path, g);
+        TestGraph.Save(_path, g);
         HeapGraph loaded = HeapGraphStore.Load(_path)!;
         Assert.Equal(4096u, loaded.FreeBytes);
         Assert.Equal(7L, loaded.FreeCount);
 
-        var free = System.Array.Find(loaded.Histogram(), h => h.TypeName == "Free");
+        HeapTypeStat free = loaded.Histogram().Single(h => h.TypeName == "Free");
         Assert.Equal(7L, free.Count);
         Assert.Equal(4096u, free.TotalSize);
     }
@@ -259,10 +268,8 @@ public sealed class HeapGraphStoreTests : IDisposable
         uint[] sizes = [8, 8];
         int[] offsets = [0, 0, 0, 0];
         int[] edges = [];
-        // typeIds present but typeNames absent → invalid.
-        Assert.Throws<ArgumentException>(() => new HeapGraph(addr, sizes, offsets, edges, (int[])[0, 0], null));
         // typeIds length must equal object count.
-        Assert.Throws<ArgumentException>(() => new HeapGraph(addr, sizes, offsets, edges, (int[])[0], ["T"]));
+        Assert.Throws<ArgumentException>(() => TestGraph.Create(addr, sizes, offsets, edges, [0], ["T"]));
     }
 
     [Fact]
@@ -270,11 +277,26 @@ public sealed class HeapGraphStoreTests : IDisposable
     {
         string dump = _tmp.File(".dmp");
         File.WriteAllBytes(dump, [1, 2, 3]);
-        HeapGraphStore.Save(_path, SampleGraph(), dump);
+        TestGraph.Save(_path, SampleGraph(), dump);
         Assert.NotNull(HeapGraphStore.Load(_path, dump));
 
         File.WriteAllBytes(dump, [1, 2, 3, 4]);
 
         Assert.Null(HeapGraphStore.Load(_path, dump));
+    }
+
+    [Fact]
+    public void LoadRejectsCacheWhenTheDumpBehindALinkChanges()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Creating a link needs a privilege on Windows.");
+        string dump = _tmp.File(".dmp");
+        File.WriteAllBytes(dump, [1, 2, 3]);
+        string link = File.CreateSymbolicLink(_tmp.File(".dmp"), dump).FullName;
+        TestGraph.Save(_path, SampleGraph(), link);
+        Assert.NotNull(HeapGraphStore.Load(_path, link));
+
+        File.WriteAllBytes(dump, [1, 2, 3, 4]);
+
+        Assert.Null(HeapGraphStore.Load(_path, link));
     }
 }

@@ -16,7 +16,7 @@ public class ColumnTests : IDisposable
     private SlabFile WriteSlab<T>(SectionType type, T[] records) where T : unmanaged
     {
         var w = new ContainerWriter(SlabKind.Graph, 1);
-        w.AddMemory<T>(type, records);
+        w.AddRecords<T>(type, records);
         return _tmp.WriteSlab(w, SlabKind.Graph, 1);
     }
 
@@ -67,7 +67,7 @@ public class ColumnTests : IDisposable
     }
 
     [Fact]
-    public void SliceCopyToAndAsMemoryReadAnyRange()
+    public void SliceReadsARangeAndAsMemoryTheWholeColumn()
     {
         var recs = new uint[24];
         for (uint i = 0; i < recs.Length; i++) recs[i] = i * 7;
@@ -75,10 +75,6 @@ public class ColumnTests : IDisposable
         Column<uint> col = slab.GetColumn<uint>(SectionType.GraphSizes);
 
         Assert.Equal(new uint[] { 14, 21, 28, 35 }, col.Slice(2, 4).ToArray());
-        var dest = new uint[10];
-        col.CopyTo(5, dest);
-        Assert.Equal(recs[5..15], dest);
-        Assert.Equal(recs[20..], col.AsMemory(20, 4).ToArray());
         Assert.Equal(recs, col.AsMemory().ToArray());
     }
 
@@ -116,7 +112,6 @@ public class ColumnTests : IDisposable
         Assert.Throws<ArgumentOutOfRangeException>(() => col[3]);
         Assert.Throws<ArgumentOutOfRangeException>(() => col[-1]);
         Assert.Throws<ArgumentOutOfRangeException>(() => col.Slice(2, 2).ToArray());
-        Assert.Throws<ArgumentOutOfRangeException>(() => col.AsMemory(-1, 1));
     }
 
     [Fact]

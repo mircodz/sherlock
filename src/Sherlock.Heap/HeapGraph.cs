@@ -1,74 +1,19 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 
 namespace Sherlock.Heap;
 
 /// <summary>A dense-id managed object graph with CSR reference edges.</summary>
-public sealed class HeapGraph : IDisposable
+internal sealed class HeapGraph : IDisposable
 {
-    /// <summary>Identifies this graph. Results derived from it record the id, so they're never applied to another
-    /// graph of the same dump.</summary>
-    public Guid Id { get; }
-
-    /// <summary>Ascending object addresses; the index is the object id.</summary>
-    public ReadOnlyMemory<ulong> Addresses { get; }
-
-    /// <summary>Shallow size per object id; <see cref="uint.MaxValue"/> marks an object of 4 GiB or more, whose
-    /// size <see cref="SizeOf"/> reads from a separate table.</summary>
-    public ReadOnlyMemory<uint> Sizes { get; }
-
-    /// <summary>Objects of 4 GiB or more, by ascending id.</summary>
-    internal ReadOnlyMemory<LargeSize> LargeSizes { get; }
-
-    /// <summary>CSR row offsets, including the synthetic root row and terminator.</summary>
-    public ReadOnlyMemory<long> Offsets { get; }
-
-    /// <summary>CSR successor ids.</summary>
-    public EdgeColumn Edges { get; }
-
-    /// <summary>Per-object index into <see cref="TypeNames"/>.</summary>
-    public ReadOnlyMemory<int> TypeIds { get; }
-
-    /// <summary>Distinct type names, indexed by <see cref="TypeIds"/>.</summary>
-    public string[] TypeNames { get; }
-
-    /// <summary>Free-space bytes excluded from the object graph.</summary>
-    public ulong FreeBytes { get; }
-
-    /// <summary>Free-space blocks excluded from the object graph.</summary>
-    public long FreeCount { get; }
-
-    internal ReadOnlyMemory<HeapRootRecord> Roots { get; }
-
     // Keeps mmap-backed columns alive.
     private readonly IDisposable? _backing;
-
     private bool _disposed;
 
-    /// <summary>Creates an in-memory graph whose roots are the synthetic root's successors. Without type columns,
-    /// every object is of one unknown type.</summary>
-    public HeapGraph(ReadOnlyMemory<ulong> addresses, ReadOnlyMemory<uint> sizes, ReadOnlyMemory<long> offsets, EdgeColumn edges,
-        ReadOnlyMemory<int>? typeIds = null, string[]? typeNames = null, ulong freeBytes = 0, long freeCount = 0)
-        : this(Guid.NewGuid(), addresses, sizes, default, offsets, edges, TypeIdsOrDefault(typeIds, typeNames, addresses.Length),
-            typeNames ?? ["<unknown>"], freeBytes, freeCount, InferRoots(offsets, edges))
-    {
-    }
-
-    private static ReadOnlyMemory<int> TypeIdsOrDefault(ReadOnlyMemory<int>? typeIds, string[]? typeNames, int objectCount) =>
-        (typeIds is null) != (typeNames is null)
-            ? throw new ArgumentException("typeIds and typeNames must both be present or both absent.")
-            : typeIds ?? new int[objectCount];
-
-    /// <summary>Creates a single-chunk in-memory graph.</summary>
-    public HeapGraph(ReadOnlyMemory<ulong> addresses, ReadOnlyMemory<uint> sizes, int[] offsets, int[] edges,
-        ReadOnlyMemory<int>? typeIds = null, string[]? typeNames = null, ulong freeBytes = 0, long freeCount = 0)
-        : this(addresses, sizes, WidenOffsets(offsets), new EdgeColumn(edges), typeIds, typeNames, freeBytes, freeCount)
-    {
-    }
-
-    internal HeapGraph(Guid id, ReadOnlyMemory<ulong> addresses, ReadOnlyMemory<uint> sizes, ReadOnlyMemory<LargeSize> largeSizes,
+    public HeapGraph(Guid id, ReadOnlyMemory<ulong> addresses, ReadOnlyMemory<uint> sizes, ReadOnlyMemory<LargeSize> largeSizes,
         ReadOnlyMemory<long> offsets, EdgeColumn edges, ReadOnlyMemory<int> typeIds, string[] typeNames, ulong freeBytes, long freeCount,
         ReadOnlyMemory<HeapRootRecord> roots, IDisposable? backing = null)
     {
@@ -110,39 +55,39 @@ public sealed class HeapGraph : IDisposable
         _backing = backing;
     }
 
-    private static long[] WidenOffsets(int[] offsets)
-    {
-        var wide = new long[offsets.Length];
-        for (int i = 0; i < offsets.Length; i++) wide[i] = offsets[i];
-        return wide;
-    }
+    /// <summary>Identifies this graph. Results derived from it record the id, so they're never applied to another
+    /// graph of the same dump.</summary>
+    public Guid Id { get; }
 
-    private static HeapRootRecord[] InferRoots(ReadOnlyMemory<long> offsets, EdgeColumn edges)
-    {
-        ReadOnlySpan<long> rows = offsets.Span;
-        if (rows.Length < 2)
-        {
-            return [];
-        }
-        long start = rows[^2];
-        ReadOnlySpan<int> rootObjects = edges.Slice(start, checked((int)(rows[^1] - start)));
-        var roots = new HeapRootRecord[rootObjects.Length];
-        for (int i = 0; i < roots.Length; i++)
-        {
-            roots[i] = new HeapRootRecord(rootObjects[i], 0, Microsoft.Diagnostics.Runtime.ClrRootKind.None, false, false);
-        }
-        return roots;
-    }
+    /// <summary>Ascending object addresses; the index is the object id.</summary>
+    public ReadOnlyMemory<ulong> Addresses { get; }
 
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-        _disposed = true;
-        _backing?.Dispose();
-    }
+    /// <summary>Shallow size per object id; <see cref="uint.MaxValue"/> marks an object of 4 GiB or more, whose
+    /// size <see cref="SizeOf"/> reads from a separate table.</summary>
+    public ReadOnlyMemory<uint> Sizes { get; }
+
+    /// <summary>Objects of 4 GiB or more, by ascending id.</summary>
+    public ReadOnlyMemory<LargeSize> LargeSizes { get; }
+
+    /// <summary>CSR row offsets, including the synthetic root row and terminator.</summary>
+    public ReadOnlyMemory<long> Offsets { get; }
+
+    /// <summary>CSR successor ids.</summary>
+    public EdgeColumn Edges { get; }
+
+    /// <summary>Per-object index into <see cref="TypeNames"/>.</summary>
+    public ReadOnlyMemory<int> TypeIds { get; }
+
+    /// <summary>Type names, indexed by <see cref="TypeIds"/>. Types of two assemblies or load contexts can share one.</summary>
+    public string[] TypeNames { get; }
+
+    /// <summary>Free-space bytes excluded from the object graph.</summary>
+    public ulong FreeBytes { get; }
+
+    /// <summary>Free-space blocks excluded from the object graph.</summary>
+    public long FreeCount { get; }
+
+    public ReadOnlyMemory<HeapRootRecord> Roots { get; }
 
     /// <summary>Number of real objects.</summary>
     public int ObjectCount => Addresses.Length;
@@ -161,13 +106,11 @@ public sealed class HeapGraph : IDisposable
         return Edges.Slice(start, (int)(offsets[node + 1] - start)); // out-degree always fits int
     }
 
-    /// <summary>Returns the object id for an address, or -1. A binary search over the address column, which stays mapped;
-    /// for one-off lookups such as the target of a root search.</summary>
+    /// <summary>The id of the object at an address, or -1. A binary search, for one-off lookups.</summary>
     public int IndexOf(ulong address)
     {
         ThrowIfDisposed();
-        ReadOnlySpan<ulong> addresses = Addresses.Span;
-        int index = addresses.BinarySearch(address);
+        int index = Addresses.Span.BinarySearch(address);
         return index >= 0 ? index : -1;
     }
 
@@ -188,33 +131,16 @@ public sealed class HeapGraph : IDisposable
     private ulong LargeSizeOf(int objectId)
     {
         ReadOnlySpan<LargeSize> large = LargeSizes.Span;
-        int lo = 0, hi = large.Length - 1;
-        while (lo <= hi)
-        {
-            int mid = lo + ((hi - lo) >> 1);
-            if (large[mid].Id == objectId)
-            {
-                return large[mid].Size;
-            }
-            if (large[mid].Id < objectId)
-            {
-                lo = mid + 1;
-            }
-            else
-            {
-                hi = mid - 1;
-            }
-        }
-        throw new InvalidDataException($"Object {objectId} is marked as 4 GiB or larger but has no recorded size.");
+        int index = large.BinarySearch(new LargeSize(objectId, 0));
+        return index >= 0 ? large[index].Size : throw new InvalidDataException($"Object {objectId} is marked as 4 GiB or larger but has no recorded size.");
     }
 
-    /// <summary>Counts objects and bytes by type, plus free space.</summary>
-    public (string TypeName, long Count, ulong TotalSize)[] Histogram()
+    /// <summary>Objects by type name, largest total first, with free space as "Free".</summary>
+    public IReadOnlyList<HeapTypeStat> Histogram()
     {
         ThrowIfDisposed();
         ReadOnlySpan<int> ids = TypeIds.Span;
         ReadOnlySpan<uint> sizes = Sizes.Span;
-
         var counts = new long[TypeNames.Length];
         var bytes = new ulong[TypeNames.Length];
         for (int i = 0; i < ids.Length; i++)
@@ -223,44 +149,26 @@ public sealed class HeapGraph : IDisposable
             counts[t]++;
             bytes[t] += sizes[i] != uint.MaxValue ? sizes[i] : LargeSizeOf(i);
         }
-
-        var result = new (string, long, ulong)[TypeNames.Length + (FreeBytes > 0 ? 1 : 0)];
-        for (int t = 0; t < TypeNames.Length; t++)
-        {
-            result[t] = (TypeNames[t], counts[t], bytes[t]);
-        }
-        if (FreeBytes > 0)
-        {
-            result[TypeNames.Length] = ("Free", FreeCount, FreeBytes);
-        }
-        return result;
+        return HeapWalk.ByName(TypeNames.Select((name, t) => (name, counts[t], bytes[t])).Append(("Free", FreeCount, FreeBytes)));
     }
 
-    /// <summary>Lists the largest matching objects without previews.</summary>
-    public InstanceListing ListInstances(string typeFilter, int limit = 20, CancellationToken cancellationToken = default, bool exact = false)
+    /// <summary>The largest matching objects without previews, with totals over every match.</summary>
+    public InstanceListing ListInstances(string typeFilter, int limit = 20, bool exact = false, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
         ArgumentException.ThrowIfNullOrEmpty(typeFilter);
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         cancellationToken.ThrowIfCancellationRequested();
-        string[] names = TypeNames;
-
-        var matches = new bool[names.Length];
-        bool anyMatch = false;
-        for (int t = 0; t < names.Length; t++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            matches[t] = exact ? names[t] == typeFilter : names[t].Contains(typeFilter, StringComparison.OrdinalIgnoreCase);
-            anyMatch |= matches[t];
-        }
-        if (!anyMatch)
+        bool[] matches = Array.ConvertAll(TypeNames, name => exact ? name == typeFilter : name.Contains(typeFilter, StringComparison.OrdinalIgnoreCase));
+        if (!matches.Contains(true))
         {
             return new InstanceListing([], 0, 0);
         }
 
+        ReadOnlySpan<ulong> addresses = Addresses.Span;
         ReadOnlySpan<int> ids = TypeIds.Span;
         ReadOnlySpan<uint> sizes = Sizes.Span;
-        var top = new PriorityQueue<int, ulong>();
+        var top = new PriorityQueue<int, (ulong Size, ulong Address)>(HeapWalk.SmallestFirst);
         long totalMatched = 0;
         ulong totalSize = 0;
         for (int i = 0; i < ids.Length; i++)
@@ -270,31 +178,24 @@ public sealed class HeapGraph : IDisposable
             {
                 continue;
             }
-
             totalMatched++;
             ulong size = sizes[i] != uint.MaxValue ? sizes[i] : LargeSizeOf(i);
             totalSize += size;
-            if (limit == 0)
-            {
-                continue;
-            }
             if (top.Count < limit)
             {
-                top.Enqueue(i, size);
+                top.Enqueue(i, (size, addresses[i]));
             }
-            else if (top.TryPeek(out _, out ulong smallest) && size > smallest)
+            else if (top.TryPeek(out _, out (ulong Size, ulong) smallest) && size > smallest.Size) // an equal size is at a higher address
             {
-                top.EnqueueDequeue(i, size);
+                top.EnqueueDequeue(i, (size, addresses[i]));
             }
         }
 
         var instances = new ObjectInstance[top.Count];
-        ReadOnlySpan<ulong> addresses = Addresses.Span;
         for (int i = instances.Length - 1; i >= 0; i--)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             int id = top.Dequeue();
-            instances[i] = new ObjectInstance(addresses[id], names[ids[id]], SizeOf(id), null);
+            instances[i] = new ObjectInstance(addresses[id], TypeNames[ids[id]], SizeOf(id), null);
         }
         return new InstanceListing(instances, totalMatched, totalSize);
     }
@@ -304,23 +205,14 @@ public sealed class HeapGraph : IDisposable
     {
         ThrowIfDisposed();
         ArgumentException.ThrowIfNullOrEmpty(typeName);
-        string[] names = TypeNames;
-        var matches = new bool[names.Length];
-        bool any = false;
-        for (int t = 0; t < names.Length; t++)
-        {
-            if (names[t] == typeName)
-            {
-                matches[t] = true;
-                any = true;
-            }
-        }
-        if (!any)
+        bool[] matches = Array.ConvertAll(TypeNames, name => name == typeName);
+        if (!matches.Contains(true))
         {
             return [];
         }
 
-        string[] labels = ["\u2264 32 B", "33\u201364 B", "65\u2013256 B", "257 B\u20131 KiB", "1\u201316 KiB", "16\u201385 KiB", "LOH (\u2265 85 KiB)"];
+        // An object of 85,000 bytes or more goes on the large object heap.
+        string[] labels = ["\u2264 32 B", "33\u201364 B", "65\u2013256 B", "257 B\u20131 KiB", "1\u201316 KiB", "16 KiB\u201385 KB", "LOH (\u2265 85 KB)"];
         var counts = new long[labels.Length];
         var totals = new ulong[labels.Length];
 
@@ -350,17 +242,18 @@ public sealed class HeapGraph : IDisposable
             counts[bucket]++;
             totals[bucket] += size;
         }
-
-        var result = new SizeBucket[labels.Length];
-        for (int b = 0; b < labels.Length; b++)
-        {
-            result[b] = new SizeBucket(labels[b], counts[b], totals[b]);
-        }
-        return result;
+        return [.. labels.Select((label, b) => new SizeBucket(label, counts[b], totals[b]))];
     }
 
-    private void ThrowIfDisposed()
+    public void Dispose()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+        _backing?.Dispose();
     }
+
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 }

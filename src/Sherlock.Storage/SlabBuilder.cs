@@ -3,21 +3,23 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 namespace Sherlock.Storage;
 
 /// <summary>
 /// A slab written in place: sections are placed in file order and filled with positional writes from any thread, or
-/// through a mapping, then the file is synced and published by rename. Until then it's a temporary file beside it.
+/// through a mapping, then the file is synced and published by rename. Until then it's a temporary file beside its
+/// destination.
 /// </summary>
-public sealed unsafe class SlabBuilder : IDisposable
+internal sealed unsafe class SlabBuilder : IDisposable
 {
     private readonly List<(SectionType Type, uint RecordSize, long Offset, long Length)> _sections = [];
-    private readonly FileStream _stream;
     private readonly string _path;
     private readonly string _temp;
     private readonly int _sectionCount;
+    private FileStream? _stream;
     private MemoryMappedFile? _map;
     private MemoryMappedViewAccessor? _view;
     private bool _committed;
@@ -27,11 +29,10 @@ public sealed unsafe class SlabBuilder : IDisposable
         _path = path;
         _sectionCount = sectionCount;
         _temp = $"{path}.{Guid.NewGuid():N}.tmp";
-        _stream = new FileStream(_temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1);
         Next = Align(ContainerFormat.HeaderSize + (long)sectionCount * ContainerFormat.SectionEntrySize);
     }
 
-    public SafeFileHandle Handle => _stream.SafeFileHandle;
+    public SafeFileHandle Handle => Stream.SafeFileHandle;
 
     /// <summary>Where the next placed section starts.</summary>
     public long Next { get; private set; }
@@ -58,41 +59,33 @@ public sealed unsafe class SlabBuilder : IDisposable
     /// <summary>Pre-sizes the file so concurrent positional writes don't contend on extending it.</summary>
     public void Reserve(long length)
     {
-        if (length > _stream.Length)
+        if (length > Stream.Length)
         {
-            _stream.SetLength(length);
+            Stream.SetLength(length);
         }
     }
 
     public void Write(ReadOnlySpan<byte> bytes, long offset) => RandomAccess.Write(Handle, bytes, offset);
 
-    /// <summary>Maps the placed sections for reading and writing. Returns the file's first byte, valid until commit.</summary>
+    /// <summary>Places a section and fills it.</summary>
+    public void Add<T>(SectionType type, ReadOnlySpan<T> records) where T : unmanaged =>
+        Write(MemoryMarshal.AsBytes(records), Place(type, sizeof(T), records.Length));
+
+    /// <summary>Maps the placed sections for reading and writing, instead of writing to the file. Returns its first byte,
+    /// valid until commit.</summary>
     public byte* Map()
     {
-        if (_map is not null)
+        if (_stream is not null)
         {
-            throw new InvalidOperationException("The slab is already mapped.");
+            throw new InvalidOperationException("The slab is already mapped or written to.");
         }
-        long length = Math.Max(End, 1);
-        _stream.SetLength(length);
-        MemoryMappedFile? map = null;
-        MemoryMappedViewAccessor? view = null;
-        try
-        {
-            map = MemoryMappedFile.CreateFromFile(_stream, null, length, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: true);
-            view = map.CreateViewAccessor(0, length, MemoryMappedFileAccess.ReadWrite);
-            byte* pointer = null;
-            view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
-            _map = map;
-            _view = view;
-            return pointer;
-        }
-        catch
-        {
-            view?.Dispose();
-            map?.Dispose();
-            throw;
-        }
+        _stream = Create(reserve: End);
+        _stream.SetLength(End);
+        _map = MemoryMappedFile.CreateFromFile(_stream, null, End, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: true);
+        _view = _map.CreateViewAccessor(0, End, MemoryMappedFileAccess.ReadWrite);
+        byte* pointer = null;
+        _view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
+        return pointer;
     }
 
     public void Commit(SlabKind kind, uint version)
@@ -101,6 +94,7 @@ public sealed unsafe class SlabBuilder : IDisposable
         {
             throw new InvalidOperationException($"The slab placed {_sections.Count} sections, not {_sectionCount}.");
         }
+        _view?.Flush();
         Unmap();
         var header = new byte[ContainerFormat.HeaderSize + _sectionCount * ContainerFormat.SectionEntrySize];
         ContainerFormat.Magic.CopyTo(header);
@@ -117,9 +111,9 @@ public sealed unsafe class SlabBuilder : IDisposable
             BinaryPrimitives.WriteUInt64LittleEndian(entry[16..], (ulong)_sections[i].Length);
         }
         Write(header, 0);
-        _stream.SetLength(End);
-        _stream.Flush(flushToDisk: true);
-        _stream.Dispose();
+        Stream.SetLength(End);
+        Stream.Flush(flushToDisk: true);
+        Stream.Dispose();
         File.Move(_temp, _path, overwrite: true);
         _committed = true;
     }
@@ -127,7 +121,7 @@ public sealed unsafe class SlabBuilder : IDisposable
     public void Dispose()
     {
         Unmap();
-        _stream.Dispose();
+        _stream?.Dispose();
         if (!_committed)
         {
             try { File.Delete(_temp); }
@@ -136,13 +130,27 @@ public sealed unsafe class SlabBuilder : IDisposable
         }
     }
 
-    private long End => _sections.Count == 0 ? Next : _sections[^1].Offset + _sections[^1].Length;
+    private FileStream Stream => _stream ??= Create(reserve: 0);
+
+    // Space for mapped writes is reserved here, where a full disk is an IOException. Found later, by a write through the
+    // mapping, it kills the process on Linux and loses the data on macOS.
+    private FileStream Create(long reserve) => new(_temp, new FileStreamOptions
+    {
+        Mode = FileMode.CreateNew,
+        Access = FileAccess.ReadWrite,
+        Share = FileShare.None,
+        BufferSize = 0,
+        PreallocationSize = reserve,
+    });
+
+    private long End => _sections.Count == 0 ? ContainerFormat.HeaderSize : _sections[^1].Offset + _sections[^1].Length;
 
     private void Unmap()
     {
         if (_view is not null)
         {
             _view.SafeMemoryMappedViewHandle.ReleasePointer();
+            _view.SafeMemoryMappedViewHandle.Dispose(); // first, as disposing a view that's still mapped writes it to disk
             _view.Dispose();
             _view = null;
         }

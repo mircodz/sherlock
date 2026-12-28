@@ -7,25 +7,24 @@ using Microsoft.Diagnostics.Runtime;
 namespace Sherlock.Heap.Analysis;
 
 /// <summary>Finds large delegate invocation lists and the subscriber types retained by their targets.</summary>
-public sealed unsafe class EventHandlerAnalyzer(HeapDump dump)
+internal static unsafe class EventHandlerAnalyzer
 {
-    public IReadOnlyList<EventSubscription> Analyze(int minSubscribers = 16, int limit = 25, CancellationToken cancellation = default)
+    public static IReadOnlyList<EventSubscription> Analyze(HeapDump dump, int minSubscribers, int limit, CancellationToken cancellationToken)
     {
-        var results = new List<EventSubscription>();
-
         // The walk keeps delegates whose invocation list is at least that long, reading the list's length in place.
-        ulong[] candidates = HeapWalk.Select(dump.GetDumpHeap(cancellation), type => type.InvocationList != 0, (address, type, cursor) =>
+        ulong[] candidates = HeapWalk.Select(dump.GetDumpHeap(cancellationToken), type => type.InvocationListOffset != 0, (address, type, cursor) =>
         {
-            byte* field = cursor.At(address + (ulong)type.InvocationList, sizeof(ulong));
+            byte* field = cursor.At(address + (ulong)type.InvocationListOffset, sizeof(ulong));
             ulong list = field == null ? 0 : *(ulong*)field;
             byte* length = list == 0 ? null : cursor.At(list + sizeof(ulong), sizeof(uint));
             return length != null && *(uint*)length >= (uint)minSubscribers;
-        }, cancellation);
+        }, cancellationToken);
 
+        var results = new List<EventSubscription>();
         ClrHeap heap = dump.Runtime.Heap;
         foreach (ulong address in candidates)
         {
-            cancellation.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             ClrObject obj = heap.GetObject(address);
             if (obj.Type is not { } type)
             {

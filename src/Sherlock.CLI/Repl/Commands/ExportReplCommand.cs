@@ -7,7 +7,6 @@ using Sherlock.CLI.Rendering;
 using Sherlock.Core;
 using Sherlock.Core.Profiling;
 using Sherlock.Heap;
-using Sherlock.Heap.Analysis;
 using Spectre.Console;
 
 namespace Sherlock.CLI.Repl.Commands;
@@ -47,7 +46,7 @@ public sealed class ExportReplCommand : IReplCommand
         int count = args.Length >= 3 ? Args.Count(args, 1, DefaultDominatorNodes, UsageText) : DefaultDominatorNodes;
         string file = FileArg(args);
 
-        DominatorTree tree = context.Console.Status().Start("Building dominator tree…", _ => context.Snapshot.Heap.GetDominatorTree(context.Cancellation));
+        DominatorTree tree = context.Console.Status().Start("Building dominator tree…", _ => context.Snapshot.Heap.GetDominators(context.Cancellation));
         Write(context, file, DominatorDot.Write(tree.BuildGraph(count)));
         context.Console.MarkupLineInterpolated($"[{Palette.Muted}]render with[/] dot -Tsvg {Markup.Escape(file)} -o out.svg[{Palette.Muted}].[/]");
     }

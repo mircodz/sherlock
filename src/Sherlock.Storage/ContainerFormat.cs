@@ -3,7 +3,7 @@ using System;
 namespace Sherlock.Storage;
 
 /// <summary>What a slab holds. Each kind has its own version, covering all its sections.</summary>
-public enum SlabKind : ushort
+internal enum SlabKind : ushort
 {
     Profile = 1,
     Graph = 2,
@@ -24,7 +24,7 @@ public enum SlabKind : ushort
 /// </code>
 /// Everything is little-endian.
 /// </summary>
-public static class ContainerFormat
+internal static class ContainerFormat
 {
     public static ReadOnlySpan<byte> Magic => "SHRK"u8;
 

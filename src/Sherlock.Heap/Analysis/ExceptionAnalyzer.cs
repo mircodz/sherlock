@@ -8,9 +8,9 @@ namespace Sherlock.Heap.Analysis;
 
 /// <summary>Finds managed exception objects, both on threads and loose on the heap. A parallel walk over the mapped dump
 /// finds them, and ClrMD reads only those.</summary>
-public sealed class ExceptionAnalyzer(HeapDump dump)
+internal static class ExceptionAnalyzer
 {
-    public IReadOnlyList<ExceptionInfo> FindExceptions(CancellationToken cancellationToken = default)
+    public static IReadOnlyList<ExceptionInfo> FindExceptions(HeapDump dump, CancellationToken cancellationToken)
     {
         var byAddress = new Dictionary<ulong, ExceptionInfo>();
 

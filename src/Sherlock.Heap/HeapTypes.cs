@@ -22,7 +22,7 @@ internal sealed class HeapType
     public bool IsException { get; init; }
 
     /// <summary>For a delegate, where its invocation list is from the object's start; otherwise 0.</summary>
-    public int InvocationList { get; init; }
+    public int InvocationListOffset { get; init; }
 }
 
 /// <summary>Method tables resolved through ClrMD, once each, shared by every walk over one dump.</summary>
@@ -52,7 +52,7 @@ internal sealed class TypeTable(ClrHeap heap, IMemoryReader reader)
                 IsFree = clr.IsFree,
                 References = clr.ContainsPointers ? GCDescriptor.Read(reader, methodTable) : null,
                 IsException = clr.IsException,
-                InvocationList = IsDelegate(clr) && clr.GetFieldByName("_invocationList") is { } list ? IntPtr.Size + list.Offset : 0,
+                InvocationListOffset = IsDelegate(clr) && clr.GetFieldByName("_invocationList") is { } list ? IntPtr.Size + list.Offset : 0,
             };
             if (type is not null)
             {

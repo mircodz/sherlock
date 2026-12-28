@@ -1,7 +1,7 @@
 namespace Sherlock.Storage;
 
 /// <summary>Section types, numbered in blocks by the kind of file they appear in.</summary>
-public enum SectionType : uint
+internal enum SectionType : uint
 {
     // Profile: methods by identity, allocated types, stacks of method indices, allocation counts by stack and type,
     // and, for objects alive at capture, their addresses (sorted) and allocating stacks. Keep in sync with the
@@ -32,7 +32,7 @@ public enum SectionType : uint
     DomIdom = 33,         // int per node: immediate dominator; the root's is itself, an unreachable object's -1
     DomRetained = 34,     // ulong per node: retained bytes
     DomChildOffsets = 35, // long per node, then the total: each node's first entry in DomChildren
-    DomChildren = 36,     // int per reachable object: its dominator's children, largest retained first
+    DomChildren = 36,     // int per reachable object: each node's children in turn, largest retained first
 
     // Inbound references, by graph node: the graph's edges reversed.
     InboundMeta = 48,     // Guid: the id of the graph the index was built from

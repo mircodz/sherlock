@@ -5,10 +5,10 @@ using Sherlock.Storage;
 
 namespace Sherlock.Heap;
 
-/// <summary>Persists a heap graph as typed slab columns.</summary>
-public static class HeapGraphStore
+/// <summary>Opens the heap graphs that <see cref="HeapGraphBuilder"/> writes.</summary>
+internal static class HeapGraphStore
 {
-    internal const uint Version = 3;
+    public const uint Version = 3;
 
     private static readonly SectionType[] Required =
     [
@@ -16,22 +16,22 @@ public static class HeapGraphStore
         SectionType.Types, SectionType.GraphOffsets, SectionType.GraphEdges, SectionType.GraphRoots,
     ];
 
-    public static void Save(string path, HeapGraph graph, string? sourcePath = null)
+    /// <summary>Loads a graph if there's one to use: readable, and built from the dump at <paramref name="sourcePath"/>
+    /// as it is now.</summary>
+    public static HeapGraph? TryLoad(string path, string sourcePath)
     {
-        var writer = new ContainerWriter(SlabKind.Graph, Version);
-        (long sourceLength, long sourceModified) = SourceStamp(sourcePath);
-        writer.AddRecords(SectionType.GraphMeta, [new GraphMeta(graph.Id, graph.FreeBytes, graph.FreeCount, sourceLength, sourceModified)]);
-        writer.AddMemory(SectionType.GraphAddresses, graph.Addresses);
-        writer.AddMemory(SectionType.GraphSizes, graph.Sizes);
-        writer.AddMemory(SectionType.GraphLargeSizes, graph.LargeSizes);
-        writer.AddMemory(SectionType.GraphTypeIds, graph.TypeIds);
-        (byte[] strings, TypeRecord[] types) = EncodeNames(graph.TypeNames);
-        writer.AddBytes(SectionType.Strings, strings);
-        writer.AddRecords<TypeRecord>(SectionType.Types, types);
-        writer.AddMemory(SectionType.GraphOffsets, graph.Offsets);
-        writer.AddMemory(SectionType.GraphEdges, graph.Edges.Parts());
-        writer.AddMemory(SectionType.GraphRoots, graph.Roots);
-        writer.Save(path);
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+        try
+        {
+            return Load(path, sourcePath);
+        }
+        catch
+        {
+            return null; // rebuilt over it
+        }
     }
 
     /// <summary>Loads a graph that matches <paramref name="sourcePath"/>, or null when it doesn't. Columns stay in
@@ -54,14 +54,10 @@ public static class HeapGraphStore
                 throw new InvalidDataException("The heap graph's metadata is malformed.");
             }
             GraphMeta meta = metaColumn[0];
-            if (sourcePath is not null)
+            if (sourcePath is not null && SourceStamp(sourcePath) != (meta.SourceLength, meta.SourceModified))
             {
-                (long sourceLength, long sourceModified) = SourceStamp(sourcePath);
-                if (meta.SourceLength != sourceLength || meta.SourceModified != sourceModified)
-                {
-                    slab.Dispose();
-                    return null;
-                }
+                slab.Dispose();
+                return null;
             }
 
             return new HeapGraph(
@@ -85,17 +81,14 @@ public static class HeapGraphStore
         }
     }
 
-    internal static (long Length, long Modified) SourceStamp(string? path)
+    /// <summary>What a graph records of its dump, to notice when the file has changed.</summary>
+    public static (long Length, long Modified) SourceStamp(string path)
     {
-        if (path is null)
-        {
-            return (0, 0);
-        }
-        var file = new FileInfo(path);
-        return (file.Length, file.LastWriteTimeUtc.Ticks);
+        (long length, DateTime written) = MappedFile.Stat(path);
+        return (length, written.Ticks);
     }
 
-    private static (byte[] Strings, TypeRecord[] Types) EncodeNames(string[] names)
+    public static (byte[] Strings, TypeRecord[] Types) EncodeNames(string[] names)
     {
         var types = new TypeRecord[names.Length];
         var strings = new MemoryStream();

@@ -199,7 +199,7 @@ public static class SnapshotExplorer
         TypeTarget type => new Page(Rendering.DisplayNames.Type(type.Type), TypePage(opened, type, navigate)),
         MethodTarget method => new Page(method.Method.Label, AllocationsView.ForMethod(opened.Snapshot.Allocations, method.Method, navigate, opened.Entry.IsSampled)),
         DuplicateStringsTarget => new Page("Duplicate strings", opened.Background((snapshot, cancellation) => HealthView.DuplicateStrings(snapshot.Heap.DuplicateStrings(100, cancellation)))),
-        FinalizersTarget => new Page("Finalizers", opened.Background((snapshot, cancellation) => HealthView.Finalizers(snapshot.Heap.Finalizers(cancellation), navigate))),
+        FinalizersTarget => new Page("Finalizers", opened.Background((snapshot, cancellation) => HealthView.Finalizers(snapshot.Heap.GetFinalizers(cancellation), navigate))),
         _ => throw new ArgumentException("Unknown explorer navigation target.", nameof(target)),
     };
 
@@ -209,9 +209,9 @@ public static class SnapshotExplorer
         Tabs tabs = Views()
             .Add("Health", opened.Background((snapshot, cancellation) => HealthView.Create(Overview(snapshot, entry, cancellation), navigate)))
             .Add("Types", opened.Background((snapshot, cancellation) => TypesView.Create(snapshot.Heap.GetHistogram(cancellation), navigate)))
-            .Add("Retention", opened.Background((snapshot, cancellation) => RetentionView.Create(snapshot.Heap.GetDominatorTree(cancellation), navigate)))
-            .Add("Retained types", opened.Background((snapshot, cancellation) => RetentionView.ByType(snapshot.Heap.GetDominatorTree(cancellation), navigate)))
-            .Add("Retention map", opened.Background((snapshot, cancellation) => RetentionView.Flame(snapshot.Heap.GetDominatorTree(cancellation))));
+            .Add("Retention", opened.Background((snapshot, cancellation) => RetentionView.Create(snapshot.Heap.GetDominators(cancellation), navigate)))
+            .Add("Retained types", opened.Background((snapshot, cancellation) => RetentionView.ByType(snapshot.Heap.GetDominators(cancellation), navigate)))
+            .Add("Retention map", opened.Background((snapshot, cancellation) => RetentionView.Flame(snapshot.Heap.GetDominators(cancellation))));
         if (!entry.HasAllocations)
         {
             return tabs.Add("Allocations", AllocationsView.MissingProfile("Allocations"));
@@ -226,9 +226,9 @@ public static class SnapshotExplorer
     {
         Tabs tabs = Views()
             .Add("Instances", opened.Background((snapshot, cancellation) =>
-                TypesView.Instances(snapshot.Heap.Instances(target.Type, 200, cancellation, exact: true), target.Type, navigate)))
+                TypesView.Instances(snapshot.Heap.Instances(target.Type, 200, exact: true, cancellation), target.Type, navigate)))
             .Add("Retention", opened.Background((snapshot, cancellation) =>
-                RetentionView.SimilarRetention(snapshot.Heap.GetDominatorTree(cancellation), target.Type, navigate)))
+                RetentionView.SimilarRetention(snapshot.Heap.GetDominators(cancellation), target.Type, navigate)))
             .Add("Sizes", opened.Background((snapshot, cancellation) =>
                 TypesView.SizeDistribution(snapshot.Heap.SizeDistribution(target.Type, cancellation), target.Type)))
             .Add("Call tree", opened.Background((snapshot, _) => AllocationsView.ForType(snapshot.Allocations, target.Type, navigate)));

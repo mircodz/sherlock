@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Sherlock.Heap;
-using Sherlock.Heap.Analysis;
 
 namespace Sherlock.Core.Diagnostics;
 
@@ -19,7 +18,7 @@ public sealed class HeapDoctor(HeapDump dump)
         long heapBytes = histogram.Sum(s => (long)s.TotalSize);
 
         var findings = new List<Finding>();
-        Run(findings, () => Retention(findings, dump.GetDominatorTree(cancellation)));
+        Run(findings, () => Retention(findings, dump.GetDominators(cancellation)));
         Run(findings, () => EventHandlers(findings, cancellation));
         Run(findings, () => Finalizers(findings, cancellation));
         Run(findings, () => DuplicateStrings(findings, heapBytes, cancellation));
@@ -85,7 +84,7 @@ public sealed class HeapDoctor(HeapDump dump)
 
     private void EventHandlers(List<Finding> findings, CancellationToken cancellation)
     {
-        if (new EventHandlerAnalyzer(dump).Analyze(minSubscribers: 32, limit: 1, cancellation: cancellation).FirstOrDefault() is not { } worst)
+        if (dump.EventHandlerLeaks(minSubscribers: 32, limit: 1, cancellation).FirstOrDefault() is not { } worst)
         {
             return;
         }
@@ -106,7 +105,7 @@ public sealed class HeapDoctor(HeapDump dump)
 
     private void Finalizers(List<Finding> findings, CancellationToken cancellation)
     {
-        FinalizerReport report = new FinalizerAnalyzer(dump).Analyze(cancellation);
+        FinalizerReport report = dump.GetFinalizers(cancellation);
         if (report.TotalObjects < 64)
         {
             return;
@@ -125,7 +124,7 @@ public sealed class HeapDoctor(HeapDump dump)
 
     private void DuplicateStrings(List<Finding> findings, long heapBytes, CancellationToken cancellation)
     {
-        IReadOnlyList<DuplicateString> dups = new HeapAnalyzer(dump).FindDuplicateStrings(limit: 100, cancellationToken: cancellation);
+        IReadOnlyList<DuplicateString> dups = dump.DuplicateStrings(limit: 100, cancellation);
         long wasted = dups.Sum(d => (long)d.WastedBytes);
         if (wasted < 64 * 1024 && (heapBytes == 0 || (double)wasted / heapBytes < 0.02))
         {

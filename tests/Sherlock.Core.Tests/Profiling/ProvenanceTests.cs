@@ -149,9 +149,10 @@ public class ProvenanceTests : IDisposable
     {
         var writer = new ContainerWriter(SlabKind.Profile, profile);
         new ProvenanceWriter().WriteTo(writer);
-        byte[] bytes = writer.ToArray();
-        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(4), container);
         string path = _tmp.File();
+        writer.Save(path);
+        byte[] bytes = File.ReadAllBytes(path);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(4), container);
         File.WriteAllBytes(path, bytes);
 
         var error = Assert.Throws<InvalidDataException>(() => ProvenanceReader.ValidateFile(path));

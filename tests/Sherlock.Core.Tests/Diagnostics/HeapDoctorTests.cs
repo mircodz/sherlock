@@ -5,7 +5,6 @@ using System.Threading;
 using Sherlock.Core.Diagnostics;
 using Sherlock.Core.Tests.Common;
 using Sherlock.Heap;
-using Sherlock.Heap.Analysis;
 using Xunit;
 
 namespace Sherlock.Core.Tests.Diagnostics;
@@ -188,7 +187,7 @@ public sealed class HeapDoctorTests
             roots[i] = i;
         }
         offsets[n + 1] = n;
-        var graph = new HeapGraph(addresses, sizes, offsets, roots, typeIds, objects.Select(o => o.Type).ToArray());
+        var graph = TestGraph.Create(addresses, sizes, offsets, roots, typeIds, objects.Select(o => o.Type).ToArray());
         return GraphAnalysis.Dominators(graph);
     }
 }
