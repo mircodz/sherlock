@@ -35,6 +35,17 @@ public sealed class OnceTests
     }
 
     [Fact]
+    public void AComputationThatFindsNothingIsRetriedByTheNextCaller()
+    {
+        var once = new Once<string>();
+
+        Assert.Null(once.TryGet(() => null));
+
+        Assert.Equal("value", once.TryGet(() => "value"));
+        Assert.Equal("value", once.Get(() => throw new InvalidOperationException("cached values are not recomputed")));
+    }
+
+    [Fact]
     public void CancellingAWaitingCallerLeavesTheComputationRunning()
     {
         var once = new Once<string>();
@@ -62,7 +73,7 @@ public sealed class OnceTests
     }
 
     // Starts every call at the same moment on its own thread.
-    internal static T?[] RunTogether<T>(int count, Func<T> call)
+    private static T?[] RunTogether<T>(int count, Func<T> call)
     {
         var results = new T?[count];
         using var start = new Barrier(count);

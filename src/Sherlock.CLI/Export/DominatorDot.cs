@@ -1,7 +1,7 @@
 using System.Linq;
 using Sherlock.CLI.Rendering;
 using Sherlock.Core;
-using Sherlock.Heap.Analysis;
+using Sherlock.Heap;
 
 namespace Sherlock.CLI.Export;
 

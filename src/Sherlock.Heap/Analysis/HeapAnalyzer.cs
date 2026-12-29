@@ -9,41 +9,36 @@ using Microsoft.Diagnostics.Runtime;
 namespace Sherlock.Heap.Analysis;
 
 /// <summary>Lists instances and finds duplicate strings.</summary>
-public sealed class HeapAnalyzer(HeapDump dump)
+internal static class HeapAnalyzer
 {
-    /// <summary>
-    /// Lists instances whose type name matches <paramref name="typeFilter"/>, returning the
-    /// <paramref name="limit"/> largest by size descending, plus totals over all matches.
-    /// </summary>
-    /// <remarks>Uses the cached graph's type columns when there are any; otherwise walks the heap in parallel. Either way
-    /// memory grows with the limit, not the matches.</remarks>
-    /// <param name="exact">Match the full type name exactly instead of any name containing <paramref name="typeFilter"/>.</param>
-    public InstanceListing ListInstances(string typeFilter, int limit = 20, CancellationToken cancellationToken = default, bool exact = false)
+    private const int MaxValueLength = 65536;
+    private const int PreviewLength = 256;
+
+    /// <summary>The cached graph's largest matches when there is a graph, otherwise a parallel walk's. Previews are read for
+    /// those listed only.</summary>
+    public static InstanceListing ListInstances(HeapDump dump, string typeFilter, int limit, bool exact, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(typeFilter);
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         cancellationToken.ThrowIfCancellationRequested();
-        InstanceListing listing = dump.TryGetCachedHeapGraph(cancellationToken)?.ListInstances(typeFilter, limit, cancellationToken, exact)
+        InstanceListing listing = dump.TryGetCachedHeapGraph(cancellationToken)?.ListInstances(typeFilter, limit, exact, cancellationToken)
             ?? HeapWalk.Instances(dump.GetDumpHeap(cancellationToken),
                 name => exact ? name == typeFilter : name.Contains(typeFilter, StringComparison.OrdinalIgnoreCase), limit, cancellationToken);
 
-        var selected = new ObjectInstance[listing.Instances.Count];
-        for (int i = 0; i < selected.Length; i++)
+        ClrHeap heap = dump.Runtime.Heap;
+        var instances = new List<ObjectInstance>(listing.Instances.Count);
+        foreach (ObjectInstance instance in listing.Instances)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ObjectInstance instance = listing.Instances[i];
-            ClrObject obj = dump.Runtime.Heap.GetObject(instance.Address);
-            selected[i] = instance with { Preview = Preview(obj, obj.Type) };
+            instances.Add(instance with { Preview = Preview(heap.GetObject(instance.Address)) });
         }
-        return listing with { Instances = selected };
+        return listing with { Instances = instances };
     }
 
-    /// <summary>
-    /// Finds string values occurring more than once, ordered by wasted memory: (count - 1) * size, then by address.
-    /// </summary>
-    /// <remarks>Values are compared by a hash of their characters, read in place by a parallel walk, and only the
-    /// returned values are read in full. Scratch files grow with the number of strings; memory doesn't.</remarks>
-    public IReadOnlyList<DuplicateString> FindDuplicateStrings(int limit = 20, CancellationToken cancellationToken = default)
+    /// <summary>The strings wasting the most bytes, (count - 1) * size, then by address. A parallel walk compares values by
+    /// a hash of their characters, so only those returned are read. Scratch files grow with the number of strings; memory
+    /// doesn't.</summary>
+    public static IReadOnlyList<DuplicateString> FindDuplicateStrings(HeapDump dump, int limit, CancellationToken cancellationToken)
     {
         long strings = dump.GetHistogram(cancellationToken).FirstOrDefault(t => t.TypeName == "System.String")?.Count ?? 0;
         Directory.CreateDirectory(dump.CacheDirectory);
@@ -52,16 +47,13 @@ public sealed class HeapAnalyzer(HeapDump dump)
         return [.. groups.Select(g => new DuplicateString(heap.GetObject(g.Address).AsString(MaxValueLength) ?? "", g.Count, (ulong)g.Count * g.Size, g.Wasted))];
     }
 
-    private const int MaxValueLength = 65536;
-    private const int PreviewLength = 256;
-
     // Strings are escaped so control characters in the dump can't drive the terminal.
-    private static string? Preview(ClrObject obj, ClrType? type)
+    private static string? Preview(ClrObject obj)
     {
-        if (type?.IsString == true)
+        if (obj.Type?.IsString == true)
         {
             return obj.AsString(PreviewLength + 1) is { } text ? Printable.Escape(text, PreviewLength, '"') : null;
         }
-        return type?.IsArray == true ? $"length {obj.AsArray().Length.ToString("N0", CultureInfo.InvariantCulture)}" : null;
+        return obj.IsArray ? $"length {obj.AsArray().Length.ToString("N0", CultureInfo.InvariantCulture)}" : null;
     }
 }

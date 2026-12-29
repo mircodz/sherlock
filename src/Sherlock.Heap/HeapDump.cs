@@ -13,16 +13,19 @@ namespace Sherlock.Heap;
 public sealed class HeapDumpOptions
 {
     /// <summary>Directory for persistent analysis caches (heap graph, inbound index, dominator tree) and scratch files.
-    /// When null, a temporary directory is created and removed when the dump is disposed.</summary>
+    /// When null, a temporary directory is created and removed when the dump is disposed. Each open dump needs its own:
+    /// two that share one, even two openings of the same file, replace each other's caches and fail.</summary>
     public string? CacheDirectory { get; init; }
 }
 
 /// <summary>An opened dump's managed heap. Queries may run on several threads at once: each cached analysis is
-/// computed once, and concurrent callers wait for it.</summary>
+/// computed once, and concurrent callers wait for it. Dispose it only when no query is running: queries read mapped
+/// files, and unmapping one in use crashes the process. Later queries throw <see cref="ObjectDisposedException"/>.</summary>
+/// <remarks>Queries that walk the heap throw <see cref="DumpAnalysisException"/> when the dump was taken during a
+/// garbage collection, and <see cref="InvalidDataException"/> when its heap is damaged.</remarks>
 public sealed class HeapDump : IDisposable
 {
-    private readonly DataTarget _dataTarget;
-    private readonly HeapGraphProvider _heapGraph;
+    private readonly ClrRuntime _runtime;
     private readonly bool _ownsCacheDirectory;
     private readonly Once<DumpInfo> _info = new();
     private readonly Once<IReadOnlyList<ModuleInfo>> _modules = new();
@@ -31,177 +34,200 @@ public sealed class HeapDump : IDisposable
     private readonly Once<IReadOnlyList<ThreadInfo>> _threads = new();
     private readonly Once<IReadOnlyList<ExceptionInfo>> _exceptions = new();
     private readonly Once<IReadOnlyList<HeapTypeStat>> _histogram = new();
+    private readonly Once<FinalizerReport> _finalizers = new();
     private readonly Once<DumpHeap> _dumpHeap = new();
+    private readonly Once<HeapGraph> _heapGraph = new();
     private readonly Once<InboundIndex> _inbound = new();
     private readonly Once<DominatorTree> _dominators = new();
-    private readonly Once<FinalizerReport> _finalizers = new();
     private bool _disposed;
 
-    private HeapDump(string path, DataTarget dataTarget, ClrInfo clrInfo, ClrRuntime runtime, string cacheDirectory, bool ownsCacheDirectory)
+    private HeapDump(string path, ClrRuntime runtime, string cacheDirectory, bool ownsCacheDirectory)
     {
         DumpPath = path;
         CacheDirectory = cacheDirectory;
+        _runtime = runtime;
         _ownsCacheDirectory = ownsCacheDirectory;
-        _dataTarget = dataTarget;
-        ClrInfo = clrInfo;
-        Runtime = runtime;
-        _heapGraph = new HeapGraphProvider(this);
     }
 
+    /// <summary>The dump file's full path.</summary>
     public string DumpPath { get; }
 
-    /// <summary>Where this dump's analysis caches and scratch files go. Together they can grow to about the heap's
-    /// size.</summary>
+    /// <summary>Where this dump's analysis caches and scratch files go. Allow about 100 bytes of disk for each object on
+    /// the heap. On a full disk a query throws <see cref="IOException"/>, as long as the file system can reserve space, as
+    /// local ones can.</summary>
     public string CacheDirectory { get; }
-    public ClrRuntime Runtime { get; }
 
-    internal DataTarget DataTarget => _dataTarget;
-    internal ClrInfo ClrInfo { get; }
+    /// <summary>ClrMD's view of the same dump, for anything not covered here. The dump owns it: don't dispose it, or use it
+    /// once the dump is disposed.</summary>
+    public ClrRuntime Runtime
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _runtime;
+        }
+    }
 
+    /// <summary>Opens a dump of a 64-bit .NET process: a Windows minidump, or a Linux or macOS core. Analyses run when
+    /// they're first asked for.</summary>
+    /// <exception cref="FileNotFoundException">There's no file at <paramref name="path"/>.</exception>
+    /// <exception cref="DumpAnalysisException">The file isn't a complete dump, holds no .NET runtime, or needs the
+    /// debugging library (DAC) of a runtime that isn't on this machine and can't be downloaded.</exception>
     public static HeapDump Open(string path, HeapDumpOptions? options = null)
     {
         if (!File.Exists(path))
         {
             throw new FileNotFoundException("Dump file not found.", path);
         }
+        path = Path.GetFullPath(path);
+        string? cacheDirectory = string.IsNullOrWhiteSpace(options?.CacheDirectory) ? null : Path.GetFullPath(options.CacheDirectory);
 
-        string? configured = options?.CacheDirectory;
-        bool ownsCache = string.IsNullOrWhiteSpace(configured);
-        string? cacheDirectory = ownsCache ? null : Path.GetFullPath(configured!);
-        DataTarget? dataTarget = null;
+        ClrRuntime runtime;
         try
         {
-            path = Path.GetFullPath(path);
-            (dataTarget, ClrInfo clrInfo, ClrRuntime runtime) = LoadRuntime(path);
-            if (ownsCache)
-            {
-                cacheDirectory = CreateTempCacheDirectory();
-            }
-            return new HeapDump(path, dataTarget, clrInfo, runtime, cacheDirectory!, ownsCache);
+            runtime = LoadRuntime(path);
+        }
+        // An I/O error isn't the dump's fault, unless it's that the file ends too soon.
+        catch (Exception ex) when (ex is EndOfStreamException or not (DumpAnalysisException or IOException or UnauthorizedAccessException or OutOfMemoryException))
+        {
+            throw new DumpAnalysisException($"'{path}' can't be read as a dump: {ex.Message}", ex);
+        }
+        try
+        {
+            return new HeapDump(path, runtime, cacheDirectory ?? Directory.CreateTempSubdirectory("sherlock-heap-").FullName,
+                ownsCacheDirectory: cacheDirectory is null);
         }
         catch
         {
-            dataTarget?.Dispose();
-            if (ownsCache && cacheDirectory is not null)
-            {
-                TryDeleteDirectory(cacheDirectory);
-            }
+            Close(runtime);
             throw;
         }
     }
 
-    public DumpInfo Info => _info.Get(() => new DumpInspector(this).Inspect());
-    public IReadOnlyList<ModuleInfo> Modules => _modules.Get(() => new RuntimeAnalyzer(this).GetModules());
-    public IReadOnlyList<SegmentInfo> Segments => _segments.Get(() => new RuntimeAnalyzer(this).GetSegments());
-    public HeapGenerations Generations => _generations.Get(() => new RuntimeAnalyzer(this).GetGenerations());
-    public IReadOnlyList<ThreadInfo> Threads => _threads.Get(() => new ThreadAnalyzer(this).GetThreads());
+    /// <summary>The dump and its runtime at a glance.</summary>
+    public DumpInfo Info => Get(_info, () => DumpInspector.Inspect(DumpPath, Runtime));
+
+    /// <summary>Loaded modules, by file name.</summary>
+    public IReadOnlyList<ModuleInfo> Modules => Get(_modules, () => RuntimeAnalyzer.GetModules(Runtime));
+
+    /// <summary>The GC heap's segments, by kind and address.</summary>
+    public IReadOnlyList<SegmentInfo> Segments => Get(_segments, () => RuntimeAnalyzer.GetSegments(Runtime));
+
+    /// <summary>Bytes of the GC heap in each generation.</summary>
+    public HeapGenerations Generations => Get(_generations, () => RuntimeAnalyzer.GetGenerations(Runtime));
+
+    /// <summary>Managed threads with their stacks.</summary>
+    public IReadOnlyList<ThreadInfo> Threads => Get(_threads, () => ThreadAnalyzer.GetThreads(Runtime));
+
+    /// <inheritdoc cref="GetExceptions"/>
     public IReadOnlyList<ExceptionInfo> Exceptions => GetExceptions();
+
+    /// <inheritdoc cref="GetFinalizers"/>
+    public FinalizerReport Finalizers => GetFinalizers();
+
+    /// <inheritdoc cref="GetHistogram"/>
     public IReadOnlyList<HeapTypeStat> Histogram => GetHistogram();
-    public DominatorTree Dominators => GetDominatorTree();
 
-    public IReadOnlyList<ExceptionInfo> GetExceptions(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return _exceptions.Get(() => new ExceptionAnalyzer(this).FindExceptions(cancellationToken), cancellationToken);
-    }
+    /// <inheritdoc cref="GetDominators"/>
+    public DominatorTree Dominators => GetDominators();
 
-    /// <summary>Objects by type, largest first. Comes from the heap graph when one is cached; otherwise walks the heap.</summary>
-    public IReadOnlyList<HeapTypeStat> GetHistogram(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return _histogram.Get(() => BuildHistogram(cancellationToken), cancellationToken);
-    }
+    /// <summary>Exception objects on the heap, those being thrown on a thread first.</summary>
+    public IReadOnlyList<ExceptionInfo> GetExceptions(CancellationToken cancellationToken = default) =>
+        Get(_exceptions, () => ExceptionAnalyzer.FindExceptions(this, cancellationToken), cancellationToken);
 
-    /// <summary>The heap's segments and types, with its bytes mapped from the dump, for parallel walks.</summary>
-    internal DumpHeap GetDumpHeap(CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        return _dumpHeap.Get(() => DumpHeap.Open(DumpPath, Runtime), cancellationToken);
-    }
+    /// <summary>Objects still registered for finalization, by type.</summary>
+    public FinalizerReport GetFinalizers(CancellationToken cancellationToken = default) =>
+        Get(_finalizers, () => FinalizerAnalyzer.Analyze(Runtime, cancellationToken), cancellationToken);
 
-    public DominatorTree GetDominatorTree(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return _dominators.Get(() => new DominatorAnalyzer(this).Build(cancellationToken), cancellationToken);
-    }
+    /// <summary>Objects by type, largest first, with free space as a type named "Free". Comes from the heap graph when one is
+    /// cached; otherwise walks the heap.</summary>
+    public IReadOnlyList<HeapTypeStat> GetHistogram(CancellationToken cancellationToken = default) =>
+        Get(_histogram, () => TryGetCachedHeapGraph(cancellationToken)?.Histogram()
+            ?? HeapWalk.Histogram(GetDumpHeap(cancellationToken), cancellationToken), cancellationToken);
 
-    public ObjectDetail Inspect(ulong address)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        return new ObjectInspector(this).Inspect(address);
-    }
+    /// <summary>What each object keeps alive. The first call builds the heap graph and the tree into the cache; later ones,
+    /// and later openings with the same <see cref="HeapDumpOptions.CacheDirectory"/>, reuse them.</summary>
+    public DominatorTree GetDominators(CancellationToken cancellationToken = default) =>
+        Get(_dominators, () => DominatorAnalyzer.Build(this, cancellationToken), cancellationToken);
 
-    public ObjectValue InspectValue(ulong address)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        return new ObjectInspector(this).InspectValue(address);
-    }
-
-    public InspectionPage InspectChildren(ObjectValue value, int startIndex = 0, int count = 64, bool raw = false)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        return new ObjectInspector(this).InspectChildren(value, startIndex, count, raw);
-    }
+    /// <summary>What keeps the object at <paramref name="address"/> alive: every GC root that reaches it, each with a
+    /// shortest path. Empty when none does, or when no object starts there. The first call builds the heap graph and an
+    /// index of referrers into the cache.</summary>
     public IReadOnlyList<GcRootPath> Roots(ulong address, CancellationToken cancellationToken = default) =>
         RootAnalyzer.Find(GetHeapGraph(cancellationToken), GetInbound(cancellationToken), CacheDirectory, address, cancellationToken);
-    public InstanceListing Instances(string filter, int limit = 20, CancellationToken cancellationToken = default, bool exact = false) =>
-        new HeapAnalyzer(this).ListInstances(filter, limit, cancellationToken, exact);
 
+    /// <summary>The largest objects whose type name contains <paramref name="filter"/>, or equals it when
+    /// <paramref name="exact"/>, with totals over every match.</summary>
+    public InstanceListing Instances(string filter, int limit = 20, bool exact = false, CancellationToken cancellationToken = default) =>
+        HeapAnalyzer.ListInstances(this, filter, limit, exact, cancellationToken);
+
+    /// <summary>How many instances of exactly <paramref name="typeName"/> fall in each size range. The first call builds
+    /// the heap graph into the cache.</summary>
     public IReadOnlyList<SizeBucket> SizeDistribution(string typeName, CancellationToken cancellationToken = default) =>
         GetHeapGraph(cancellationToken).SizeDistribution(typeName, cancellationToken);
 
-    public IReadOnlyList<DuplicateString> DuplicateStrings(int limit = 20, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return new HeapAnalyzer(this).FindDuplicateStrings(limit, cancellationToken);
-    }
+    /// <summary>String values that occur more than once, those wasting the most memory first.</summary>
+    public IReadOnlyList<DuplicateString> DuplicateStrings(int limit = 20, CancellationToken cancellationToken = default) =>
+        HeapAnalyzer.FindDuplicateStrings(this, limit, cancellationToken);
 
-    public FinalizerReport Finalizers(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return _finalizers.Get(() => new FinalizerAnalyzer(this).Analyze(cancellationToken), cancellationToken);
-    }
+    /// <summary>Delegates with at least <paramref name="minSubscribers"/> handlers, the most first: events nobody
+    /// unsubscribes from keep every subscriber alive.</summary>
+    public IReadOnlyList<EventSubscription> EventHandlerLeaks(int minSubscribers = 16, int limit = 25, CancellationToken cancellationToken = default) =>
+        EventHandlerAnalyzer.Analyze(this, minSubscribers, limit, cancellationToken);
 
-    public IReadOnlyList<EventSubscription> EventHandlerLeaks(int minSubscribers = 16, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return new EventHandlerAnalyzer(this).Analyze(minSubscribers, cancellation: cancellationToken);
-    }
+    /// <summary>A preview of the object at <paramref name="address"/>: its string, first elements, or fields.</summary>
+    /// <exception cref="DumpAnalysisException">No managed object starts there.</exception>
+    public ObjectDetail Inspect(ulong address) => new ObjectInspector(Runtime).Inspect(address);
 
-    internal HeapGraph GetHeapGraph(CancellationToken cancellationToken = default) => _heapGraph.Get(cancellationToken);
+    /// <summary>The object at <paramref name="address"/> as a value to expand with <see cref="InspectChildren"/>.</summary>
+    /// <exception cref="DumpAnalysisException">No managed object starts there.</exception>
+    public ObjectValue InspectValue(ulong address) => new ObjectInspector(Runtime).InspectValue(address);
 
-    /// <summary>Who references each object, from the cache or built into it from the heap graph.</summary>
-    internal InboundIndex GetInbound(CancellationToken cancellationToken = default)
+    /// <summary>A page of a value's fields, or of a collection's elements: at most 1024. <paramref name="raw"/> lists a
+    /// collection's own fields instead of its elements.</summary>
+    /// <exception cref="DumpAnalysisException">The value isn't in this dump.</exception>
+    public InspectionPage InspectChildren(ObjectValue value, int startIndex = 0, int count = 64, bool raw = false) =>
+        new ObjectInspector(Runtime).InspectChildren(value, startIndex, count, raw);
+
+    /// <summary>The heap's segments and types, with its bytes mapped from the dump, for parallel walks.</summary>
+    internal DumpHeap GetDumpHeap(CancellationToken cancellationToken = default) =>
+        Get(_dumpHeap, () => DumpHeap.Open(DumpPath, Runtime), cancellationToken);
+
+    /// <summary>The object graph, from the cache or built into it.</summary>
+    internal HeapGraph GetHeapGraph(CancellationToken cancellationToken = default) =>
+        Get(_heapGraph, () => HeapGraphStore.TryLoad(GraphPath, DumpPath) ?? BuildHeapGraph(cancellationToken), cancellationToken);
+
+    /// <summary>The object graph if the cache has one. Doesn't build it, but waits for a build in progress.</summary>
+    internal HeapGraph? TryGetCachedHeapGraph(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _inbound.Get(() =>
-        {
-            Directory.CreateDirectory(CacheDirectory);
-            return InboundIndex.Open(GetHeapGraph(cancellationToken), Path.Combine(CacheDirectory, "inbound.slab"), cancellationToken);
-        }, cancellationToken);
+        return _heapGraph.TryGet(() => HeapGraphStore.TryLoad(GraphPath, DumpPath), cancellationToken);
     }
-    internal HeapGraph? TryGetCachedHeapGraph(CancellationToken cancellationToken = default) => _heapGraph.TryGetCachedOrOnDisk(cancellationToken);
 
-    private IReadOnlyList<HeapTypeStat> BuildHistogram(CancellationToken cancellationToken)
+    /// <summary>Who references each object, from the cache or built into it from the heap graph.</summary>
+    internal InboundIndex GetInbound(CancellationToken cancellationToken = default) =>
+        Get(_inbound, () => InboundIndex.Open(GetHeapGraph(cancellationToken), Path.Combine(CacheDirectory, "inbound.slab"), cancellationToken), cancellationToken);
+
+    private string GraphPath => Path.Combine(CacheDirectory, "heapgraph.slab");
+
+    // The graph is written to the cache as it's built, then mapped like any cached graph.
+    private HeapGraph BuildHeapGraph(CancellationToken cancellationToken)
     {
-        if (TryGetCachedHeapGraph(cancellationToken) is not { } graph)
-        {
-            return HeapWalk.Histogram(GetDumpHeap(cancellationToken), cancellationToken);
-        }
-
-        var rows = graph.Histogram();
-        var stats = new List<HeapTypeStat>(rows.Length);
-        foreach ((string typeName, long count, ulong totalSize) in rows)
-        {
-            if (count > 0)
-            {
-                stats.Add(new HeapTypeStat(typeName, count, totalSize));
-            }
-        }
-        stats.Sort((a, b) => b.TotalSize.CompareTo(a.TotalSize));
-        return stats;
+        Directory.CreateDirectory(CacheDirectory);
+        HeapGraphBuilder.Build(GetDumpHeap(cancellationToken), DumpPath, GraphPath, cancellationToken);
+        return HeapGraphStore.Load(GraphPath, DumpPath) ?? throw new InvalidDataException($"The heap graph written to '{GraphPath}' doesn't match its dump.");
     }
 
+    // Checked before every query: once the dump is closed, reading ClrMD or a mapped file crashes instead of throwing.
+    private T Get<T>(Once<T> result, Func<T> compute, CancellationToken cancellationToken = default) where T : class
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return result.Get(compute, cancellationToken);
+    }
+
+    /// <summary>Closes the dump, and deletes its caches when it was opened without a cache directory. No query may be
+    /// running.</summary>
     public void Dispose()
     {
         if (_disposed)
@@ -211,20 +237,27 @@ public sealed class HeapDump : IDisposable
         _disposed = true;
         _dominators.Value?.Dispose();
         _inbound.Value?.Dispose();
-        _heapGraph.Dispose();
+        _heapGraph.TryGet(() => null)?.Dispose(); // waits for a build in progress, which reads the mapped dump
         _dumpHeap.Value?.Dispose();
-        Runtime.Dispose();
-        _dataTarget.Dispose();
+        Close(_runtime);
         if (_ownsCacheDirectory)
         {
-            TryDeleteDirectory(CacheDirectory);
+            try { Directory.Delete(CacheDirectory, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
-    private static (DataTarget DataTarget, ClrInfo ClrInfo, ClrRuntime Runtime) LoadRuntime(string dumpPath)
+    private static void Close(ClrRuntime runtime)
     {
-        // Try local DACs first with symbol-server downloads disabled so offline machines never hang or fail
-        // contacting msdl.microsoft.com when the matching runtime is already on disk.
+        runtime.Dispose();
+        runtime.DataTarget.Dispose();
+    }
+
+    private static ClrRuntime LoadRuntime(string dumpPath)
+    {
+        // Local DACs first, with downloads off, so an offline machine never hangs or fails contacting the symbol server
+        // when the matching runtime is already on disk.
         DataTarget offline = DataTarget.LoadDump(dumpPath, new DataTargetOptions { SymbolPaths = [] });
         try
         {
@@ -232,10 +265,9 @@ public sealed class HeapDump : IDisposable
             {
                 throw new DumpAnalysisException("No .NET runtime was found in this dump. Sherlock analyzes managed CLR dumps.");
             }
-            ClrInfo clrInfo = offline.ClrVersions[0];
-            if (TryCreateLocalRuntime(clrInfo, dumpPath) is { } localRuntime)
+            if (TryCreateLocalRuntime(offline.ClrVersions[0], dumpPath) is { } runtime)
             {
-                return (offline, clrInfo, localRuntime);
+                return runtime;
             }
         }
         catch
@@ -245,21 +277,41 @@ public sealed class HeapDump : IDisposable
         }
         offline.Dispose();
 
-        // Cross-machine dump whose DAC isn't installed locally: fall back to ClrMD's symbol cache/server.
+        // A dump from another machine, whose DAC isn't installed here: fall back to ClrMD's symbol cache and server.
         DataTarget online = DataTarget.LoadDump(dumpPath);
         try
         {
-            if (online.ClrVersions.Length == 0)
-            {
-                throw new DumpAnalysisException("No .NET runtime was found in this dump. Sherlock analyzes managed CLR dumps.");
-            }
-            ClrInfo clrInfo = online.ClrVersions[0];
-            return (online, clrInfo, clrInfo.CreateRuntime());
+            return CreateDownloadedRuntime(online.ClrVersions[0], dumpPath);
         }
         catch
         {
             online.Dispose();
             throw;
+        }
+    }
+
+    // ClrMD reports a DAC it can't find or download in terms of its own options; name the file to provide instead. It
+    // wraps the failure when something other than .NET wrote the dump.
+    private static ClrRuntime CreateDownloadedRuntime(ClrInfo clrInfo, string dumpPath)
+    {
+        try
+        {
+            return clrInfo.CreateRuntime();
+        }
+        catch (Exception ex)
+        {
+            IDataReader reader = clrInfo.DataTarget.DataReader;
+            bool missing = (ex is ClrDiagnosticsException ? ex.InnerException : ex) is FileNotFoundException or InvalidOperationException;
+            if (!missing || !RuntimeInformation.IsOSPlatform(reader.TargetPlatform) || reader.Architecture != RuntimeInformation.ProcessArchitecture)
+            {
+                throw new DumpAnalysisException($"The .NET runtime in this dump can't be read here: {ex.Message}", ex);
+            }
+            string dac = clrInfo.Flavor == ClrFlavor.Desktop ? "mscordacwks.dll"
+                : OperatingSystem.IsWindows() ? "mscordaccore.dll"
+                : OperatingSystem.IsMacOS() ? "libmscordaccore.dylib"
+                : "libmscordaccore.so";
+            throw new DumpAnalysisException($"Reading this dump needs {dac} from the runtime it was taken on, which isn't on this machine and couldn't be " +
+                $"downloaded. Copy it from the folder of '{clrInfo.ModuleInfo.FileName}', where the process ran, to '{Path.GetDirectoryName(dumpPath)}'.", ex);
         }
     }
 
@@ -279,7 +331,7 @@ public sealed class HeapDump : IDisposable
         return null;
     }
 
-    internal static IEnumerable<string> LocalDacCandidates(ClrInfo clrInfo, string dumpPath)
+    private static IEnumerable<string> LocalDacCandidates(ClrInfo clrInfo, string dumpPath)
     {
         var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         string? moduleDir = Path.GetDirectoryName(clrInfo.ModuleInfo.FileName);
@@ -311,22 +363,5 @@ public sealed class HeapDump : IDisposable
                 }
             }
         }
-    }
-
-    private static string CreateTempCacheDirectory()
-    {
-        string path = Directory.CreateTempSubdirectory("sherlock-heap-").FullName;
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-        return path;
-    }
-
-    private static void TryDeleteDirectory(string path)
-    {
-        try { Directory.Delete(path, recursive: true); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
 }

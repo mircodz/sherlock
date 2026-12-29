@@ -4,9 +4,13 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DebugType>embedded</DebugType>
+    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Sherlock.Heap" />
+    <InternalsVisibleTo Include="Sherlock.Core" />
     <InternalsVisibleTo Include="Sherlock.Core.Tests" />
   </ItemGroup>
 

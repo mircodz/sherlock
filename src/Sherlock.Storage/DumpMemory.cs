@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -11,7 +12,7 @@ namespace Sherlock.Storage;
 /// cores and Windows minidumps. Nothing is copied, and the pages are the file's, so the OS can drop them under
 /// memory pressure instead of the process running out.
 /// </summary>
-public sealed unsafe partial class DumpMemory : IDisposable
+internal sealed unsafe partial class DumpMemory : IDisposable
 {
     private readonly record struct Range(ulong Address, ulong Size, long Offset);
 
@@ -23,15 +24,9 @@ public sealed unsafe partial class DumpMemory : IDisposable
     private DumpMemory(MappedFile file, List<Range> ranges)
     {
         _file = file;
-        _starts = new ulong[ranges.Count];
-        _ends = new ulong[ranges.Count];
-        _offsets = new long[ranges.Count];
-        for (int i = 0; i < ranges.Count; i++)
-        {
-            _starts[i] = ranges[i].Address;
-            _ends[i] = ranges[i].Address + ranges[i].Size;
-            _offsets[i] = ranges[i].Offset;
-        }
+        _starts = [.. ranges.Select(range => range.Address)];
+        _ends = [.. ranges.Select(range => range.Address + range.Size)];
+        _offsets = [.. ranges.Select(range => range.Offset)];
     }
 
     public static DumpMemory Open(string path)
@@ -108,6 +103,8 @@ public sealed unsafe partial class DumpMemory : IDisposable
             address = stop;
         }
     }
+
+    public void Dispose() => _file.Dispose();
 
     private int Find(ulong address)
     {
@@ -234,15 +231,11 @@ public sealed unsafe partial class DumpMemory : IDisposable
         var merged = new List<Range>(ranges.Count);
         foreach (Range range in ranges)
         {
-            Range r = range;
-            if (r.Offset < 0 || r.Offset >= length || r.Size == 0)
+            if (range.Offset < 0 || range.Offset >= length || range.Size == 0)
             {
                 continue;
             }
-            if ((ulong)(length - r.Offset) < r.Size)
-            {
-                r = r with { Size = (ulong)(length - r.Offset) };
-            }
+            Range r = range with { Size = Math.Min(range.Size, (ulong)(length - range.Offset)) };
             if (merged.Count > 0)
             {
                 Range last = merged[^1];
@@ -323,6 +316,4 @@ public sealed unsafe partial class DumpMemory : IDisposable
     [LibraryImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool PrefetchVirtualMemory(nint process, nuint count, PrefetchRange* ranges, uint flags);
-
-    public void Dispose() => _file.Dispose();
 }

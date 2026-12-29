@@ -23,7 +23,7 @@ public sealed class DominatorTreeStoreTests : IDisposable
         uint[] sizes = [10, 20, 30, 40];
         int[] offsets = [0, 2, 3, 4, 4, 5];
         int[] edges = [1, 2, 3, 3, 0];
-        return new HeapGraph(addresses, sizes, offsets, edges);
+        return TestGraph.Create(addresses, sizes, offsets, edges);
     }
 
     private DominatorTree Compute(HeapGraph g)
@@ -36,22 +36,22 @@ public sealed class DominatorTreeStoreTests : IDisposable
     public void ReopensTheTreeItWrote()
     {
         HeapGraph g = DiamondGraph();
-        using DominatorTree computed = Compute(g);
+        DominatorTree computed = Compute(g);
 
-        using DominatorTree loaded = DominatorTreeStore.Load(_path, g)!;
+        DominatorTree loaded = DominatorTreeStore.Load(_path, g)!;
 
         Assert.Equal(computed.ObjectCount, loaded.ObjectCount);
         Assert.Equal(computed.TotalReachableBytes, loaded.TotalReachableBytes);
         Assert.Equal(computed.TopDominators(10), loaded.TopDominators(10));
         Assert.Equal(computed.ImmediateChildren(0x1000, 10), loaded.ImmediateChildren(0x1000, 10));
+        computed.Dispose();
+        loaded.Dispose();
     }
 
     [Fact]
     public void Load_RejectsATreeOfAnotherGraph()
     {
-        using (Compute(DiamondGraph()))
-        {
-        }
+        Compute(DiamondGraph()).Dispose();
 
         Assert.Null(DominatorTreeStore.Load(_path, DiamondGraph()));
     }
@@ -61,7 +61,7 @@ public sealed class DominatorTreeStoreTests : IDisposable
     {
         HeapGraph g = DiamondGraph();
         string graphPath = _path + ".graph";
-        HeapGraphStore.Save(graphPath, g);
+        TestGraph.Save(graphPath, g);
         using HeapGraph loaded = HeapGraphStore.Load(graphPath)!;
 
         Assert.Equal(g.Id, loaded.Id);
@@ -80,9 +80,9 @@ public sealed class DominatorTreeStoreTests : IDisposable
         int[] edges = [1, 2, 4, 6, 0, 3, 5];
         int[] typeIds = [0, 0, 1, 2, 3, 2, 3];
         string[] typeNames = ["App.Node", "System.Byte[]", "App.Session", "App.Payload"];
-        var g = new HeapGraph(addresses, sizes, offsets, edges, typeIds, typeNames);
+        var g = TestGraph.Create(addresses, sizes, offsets, edges, typeIds, typeNames);
 
-        using DominatorTree tree = Compute(g);
+        DominatorTree tree = GraphAnalysis.Dominators(g);
         var byType = tree.RetainedByType();
 
         // Session: 2 instances, 40 own, 140 retained (70 + 70)
@@ -109,5 +109,17 @@ public sealed class DominatorTreeStoreTests : IDisposable
         Assert.Equal(7, buckets.Count);
         Assert.Equal(2, buckets[1].Count); // 50 B falls in 33–64 B
         Assert.Equal(100UL, buckets[1].TotalBytes);
+    }
+
+    // Two assemblies or load contexts can each define a type of one name; together they're one row, nested or not.
+    [Fact]
+    public void RetainedByTypeSeesNestingAcrossTypesSharingAName()
+    {
+        // root -> Node (10) -> the other Node (20)
+        HeapGraph g = TestGraph.Create([0x1000, 0x2000], [10, 20], [0, 1, 1, 2], [1, 0], [0, 1], ["App.Node", "App.Node"]);
+
+        DominatorTypeStat row = Assert.Single(GraphAnalysis.Dominators(g).RetainedByType());
+
+        Assert.Equal(new DominatorTypeStat("App.Node", Count: 2, OwnSize: 30, RetainedSize: 30), row);
     }
 }

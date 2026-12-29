@@ -34,7 +34,7 @@ public sealed class RetentionPathTests
         for (int i = 0; i < n; i++) typeIds[i] = i;
         var typeNames = Enumerable.Range(0, n).Select(i => $"T{i}").ToArray();
 
-        return new HeapGraph(addresses, sizes, offsets, edgeList.ToArray(), typeIds, typeNames);
+        return TestGraph.Create(addresses, sizes, offsets, edgeList.ToArray(), typeIds, typeNames);
     }
 
     private static DominatorTree TreeOf(HeapGraph g) => GraphAnalysis.Dominators(g);

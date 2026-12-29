@@ -9,7 +9,7 @@ namespace Sherlock.Heap;
 /// This is the one place that decides what is safe to show; names stay raw everywhere else, so they still match.</summary>
 public static class Printable
 {
-    /// <param name="maxLength">The longest result; a longer one is cut before an escape or character it would split,
+    /// <param name="maxLength">The longest result, at least 1; a longer one is cut before an escape or character it would split,
     /// and ends with "…".</param>
     /// <param name="quote">A quote character to escape too, for text shown inside that quote.</param>
     public static string Escape(string text, int maxLength = int.MaxValue, char? quote = null)

@@ -6,7 +6,6 @@ using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Diagnostics.Runtime;
@@ -30,7 +29,7 @@ internal static unsafe class HeapGraphBuilder
     public static void Build(DumpHeap heap, string dumpPath, string path, CancellationToken cancellationToken) =>
         Build(heap, dumpPath, path, ChunkBytes, cancellationToken);
 
-    internal static void Build(DumpHeap heap, string dumpPath, string path, ulong chunkBytes, CancellationToken cancellationToken)
+    public static void Build(DumpHeap heap, string dumpPath, string path, ulong chunkBytes, CancellationToken cancellationToken)
     {
         // ClrMD walks stacks and handles on its own thread while the heap is walked; a failure stops it too.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -71,31 +70,15 @@ internal static unsafe class HeapGraphBuilder
         }
         AddressIndex.Lookup lookup = index.Open(nodeBases);
 
-        HeapType[] types = heap.Types.ToArray();
-        var strings = new MemoryStream();
-        var typeRecords = new TypeRecord[types.Length];
-        for (int t = 0; t < types.Length; t++)
-        {
-            byte[] utf8 = Encoding.UTF8.GetBytes(types[t].Name);
-            typeRecords[t] = new TypeRecord { Name = new StringRef { Offset = checked((uint)strings.Length), Length = (uint)utf8.Length } };
-            strings.Write(utf8);
-        }
-        var large = new List<LargeSize>();
-        for (int s = 0; s < segments.Length; s++)
-        {
-            foreach ((long local, ulong size) in counted[s].Large)
-            {
-                large.Add(new LargeSize((int)(nodeBases[s] + local), size));
-            }
-        }
+        (byte[] strings, TypeRecord[] types) = HeapGraphStore.EncodeNames([.. heap.Types.ToArray().Select(type => type.Name)]);
+        LargeSize[] large = [.. counted.SelectMany((segment, s) => segment.Large.Select(o => new LargeSize((int)(nodeBases[s] + o.Local), o.Size)))];
+        (long sourceLength, long sourceModified) = HeapGraphStore.SourceStamp(dumpPath);
 
         using var file = new SlabBuilder(path, sectionCount: 10);
-        (long sourceLength, long sourceModified) = HeapGraphStore.SourceStamp(dumpPath);
-        GraphMeta[] meta = [new GraphMeta(Guid.NewGuid(), freeBytes, freeCount, sourceLength, sourceModified)];
-        file.Write(MemoryMarshal.AsBytes(meta.AsSpan()), file.Place(SectionType.GraphMeta, sizeof(GraphMeta), 1));
-        file.Write(strings.GetBuffer().AsSpan(0, (int)strings.Length), file.Place(SectionType.Strings, 1, strings.Length));
-        file.Write(MemoryMarshal.AsBytes(typeRecords.AsSpan()), file.Place(SectionType.Types, sizeof(TypeRecord), typeRecords.Length));
-        file.Write(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(large)), file.Place(SectionType.GraphLargeSizes, sizeof(LargeSize), large.Count));
+        file.Add<GraphMeta>(SectionType.GraphMeta, [new GraphMeta(Guid.NewGuid(), freeBytes, freeCount, sourceLength, sourceModified)]);
+        file.Add<byte>(SectionType.Strings, strings);
+        file.Add<TypeRecord>(SectionType.Types, types);
+        file.Add<LargeSize>(SectionType.GraphLargeSizes, large);
         var at = new Columns(
             file.Place(SectionType.GraphAddresses, sizeof(ulong), nodes),
             file.Place(SectionType.GraphSizes, sizeof(uint), nodes),
@@ -128,9 +111,7 @@ internal static unsafe class HeapGraphBuilder
 
         List<Root> roots = rootsTask.GetAwaiter().GetResult();
         var records = new HeapRootRecord[roots.Count];
-        var rooted = new List<int>();
-        var seen = new HashSet<int>();
-        for (int i = 0; i < roots.Count; i++)
+        for (int i = 0; i < records.Length; i++)
         {
             long id = lookup.IdOf(roots[i].Object);
             if (id < 0)
@@ -138,16 +119,13 @@ internal static unsafe class HeapGraphBuilder
                 throw new InvalidDataException($"GC root references unknown object 0x{roots[i].Object:x}.");
             }
             records[i] = new HeapRootRecord((int)id, roots[i].Address, roots[i].Kind, roots[i].IsInterior, roots[i].IsPinned);
-            if (seen.Add((int)id))
-            {
-                rooted.Add((int)id);
-            }
         }
-        long[] rootRow = [edges, edges + rooted.Count];
+        int[] rooted = [.. records.Select(root => root.ObjectId).Distinct()];
+        long[] rootRow = [edges, edges + rooted.Length];
         file.Write(MemoryMarshal.AsBytes(rootRow.AsSpan()), at.Offsets + nodes * sizeof(long));
-        file.Write(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(rooted)), at.Edges + edges * sizeof(int));
-        file.Place(SectionType.GraphEdges, sizeof(int), edges + rooted.Count);
-        file.Write(MemoryMarshal.AsBytes(records.AsSpan()), file.Place(SectionType.GraphRoots, sizeof(HeapRootRecord), records.Length));
+        file.Write(MemoryMarshal.AsBytes(rooted.AsSpan()), at.Edges + edges * sizeof(int));
+        file.Place(SectionType.GraphEdges, sizeof(int), edges + rooted.Length);
+        file.Add<HeapRootRecord>(SectionType.GraphRoots, records);
         file.Commit(SlabKind.Graph, HeapGraphStore.Version);
     }
 
@@ -237,48 +215,35 @@ internal static unsafe class HeapGraphBuilder
         }
     }
 
-    private struct CountSink : IObjectSink, IReferenceVisitor
+    private struct CountSink(ulong start, Counted counted, AddressIndex.Writer marks, ulong chunkBytes) : IObjectSink, IReferenceVisitor
     {
-        private readonly ulong _start;
-        private readonly Counted _counted;
-        private readonly AddressIndex.Writer _marks;
-        private readonly ulong _chunkBytes;
-        private ulong _nextSplit;
-
-        public CountSink(ulong start, Counted counted, AddressIndex.Writer marks, ulong chunkBytes)
-        {
-            _start = start;
-            _counted = counted;
-            _marks = marks;
-            _chunkBytes = chunkBytes;
-            _nextSplit = start;
-        }
+        private ulong _nextSplit; // zero, so the first object starts a chunk
 
         public void Object(ulong address, ulong size, HeapType type, DumpCursor cursor)
         {
             if (address >= _nextSplit)
             {
-                _counted.Splits.Add((address, _counted.Objects, _counted.Edges));
-                _nextSplit = ulong.MaxValue - address < _chunkBytes ? ulong.MaxValue : address + _chunkBytes;
+                counted.Splits.Add((address, counted.Objects, counted.Edges));
+                _nextSplit = ulong.MaxValue - address < chunkBytes ? ulong.MaxValue : address + chunkBytes;
             }
-            _marks.Mark(address - _start);
+            marks.Mark(address - start);
             if (size >= uint.MaxValue)
             {
-                _counted.Large.Add((_counted.Objects, size));
+                counted.Large.Add((counted.Objects, size));
             }
             if (type.References is { } references)
             {
                 HeapWalk.References(references, cursor, address, size, ref this);
             }
-            _counted.Objects++;
+            counted.Objects++;
         }
 
-        public readonly void Reference(ulong target) => _counted.Edges++;
+        public readonly void Reference(ulong target) => counted.Edges++;
 
         public readonly void Free(ulong size)
         {
-            _counted.FreeCount++;
-            _counted.FreeBytes += size;
+            counted.FreeCount++;
+            counted.FreeBytes += size;
         }
     }
 

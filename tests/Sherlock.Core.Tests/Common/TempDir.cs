@@ -15,7 +15,7 @@ public sealed class TempDir : IDisposable
         System.IO.Path.Combine(Path, $"{Guid.NewGuid():N}{extension}");
 
     /// <summary>Saves a container to a temp file and opens it as <paramref name="kind"/>, a profile by default.</summary>
-    public SlabFile WriteSlab(ContainerWriter writer, SlabKind kind = SlabKind.Profile, uint version = ProfileFormat.Version)
+    internal SlabFile WriteSlab(ContainerWriter writer, SlabKind kind = SlabKind.Profile, uint version = ProfileFormat.Version)
     {
         string path = File();
         writer.Save(path);

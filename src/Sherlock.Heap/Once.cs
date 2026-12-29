@@ -11,33 +11,29 @@ internal sealed class Once<T> where T : class
     private readonly SemaphoreSlim _gate = new(1, 1);
     private T? _value;
 
-    public Once()
-    {
-    }
-
-    public Once(T value) => _value = value;
-
     /// <summary>The value if it has been computed, without computing it.</summary>
     public T? Value => Volatile.Read(ref _value);
 
     /// <summary>The value, computing it with <paramref name="compute"/> if no caller has yet. Waiting for another
     /// caller's computation stops when <paramref name="cancellationToken"/> is cancelled.</summary>
-    public T Get(Func<T> compute, CancellationToken cancellationToken = default)
+    public T Get(Func<T> compute, CancellationToken cancellationToken = default) => TryGet(compute, cancellationToken)!;
+
+    /// <summary>As <see cref="Get"/>, for a computation that may find nothing: null isn't kept, so the next caller
+    /// tries again.</summary>
+    public T? TryGet(Func<T?> compute, CancellationToken cancellationToken = default)
     {
-        if (Volatile.Read(ref _value) is { } value)
+        if (Value is { } value)
         {
             return value;
         }
         _gate.Wait(cancellationToken);
         try
         {
-            if (_value is { } computed)
+            if (_value is null)
             {
-                return computed;
+                Volatile.Write(ref _value, compute());
             }
-            T result = compute();
-            Volatile.Write(ref _value, result);
-            return result;
+            return _value;
         }
         finally
         {

@@ -10,7 +10,7 @@ namespace Sherlock.Storage;
 /// Owns a mapped slab container. Columns borrow the mapping and are valid until disposal;
 /// blobs are copied into owned arrays. Sections and columns may exceed 2 GiB.
 /// </summary>
-public sealed class SlabFile : IDisposable
+internal sealed class SlabFile : IDisposable
 {
     private readonly record struct Section(uint RecordSize, long Offset, long Length);
 

@@ -141,3 +141,39 @@ jobs:
         with:
           name: sherlock-tools-nupkg
           path: artifacts/*.nupkg
+
+  # It has no native code, so it doesn't wait for the native builds.
+  pack-library:
+    name: pack library
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Pack
+        run: dotnet pack src/Sherlock.Heap -c Release -o artifacts -p:ContinuousIntegrationBuild=true
+
+      # From outside the repository, as a user would.
+      - name: Use the package
+        run: |
+          cd "$(mktemp -d)"
+          cat > heap.cs <<EOF
+          #:property PublishAot=false
+          #:property RestoreAdditionalProjectSources=$GITHUB_WORKSPACE/artifacts
+          #:package Sherlock.Heap@$(cat "$GITHUB_WORKSPACE/version")
+          using Microsoft.Diagnostics.NETCore.Client;
+          using Sherlock.Heap;
+
+          new DiagnosticsClient(Environment.ProcessId).WriteDump(DumpType.WithHeap, "heap.dmp");
+          using HeapDump dump = HeapDump.Open("heap.dmp");
+          Console.WriteLine(dump.Dominators.TopDominators(1)[0]);
+          EOF
+          dotnet run heap.cs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sherlock-heap-nupkg
+          path: artifacts/*.nupkg

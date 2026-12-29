@@ -5,9 +5,9 @@ using Sherlock.Storage;
 namespace Sherlock.Heap.Analysis;
 
 /// <summary>Opens the columns written by dominator analysis.</summary>
-public static class DominatorTreeStore
+internal static class DominatorTreeStore
 {
-    internal const uint Version = 4;
+    public const uint Version = 4;
 
     /// <summary>Opens a tree computed from <paramref name="graph"/>, or null when it was computed from another.
     /// Columns stay in the mapping, which the tree owns.</summary>

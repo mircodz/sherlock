@@ -23,12 +23,11 @@ public static class ProfileFormat
 {
     public const uint Version = 2;
 
-    public static SlabFile Open(string path) => SlabFile.Open(path, SlabKind.Profile, Version);
+    internal static SlabFile Open(string path) => SlabFile.Open(path, SlabKind.Profile, Version);
 }
 
 /// <summary>
-/// Builds allocation and correlation sections sharing one symbol table, as the native profiler writes them;
-/// Sherlock writes profiles only in tests.
+/// Builds allocation and correlation sections sharing one symbol table, as the native profiler writes them.
 /// </summary>
 public sealed class ProvenanceWriter
 {
@@ -68,7 +67,7 @@ public sealed class ProvenanceWriter
         _objectStacks.Add(stackId);
     }
 
-    public void WriteTo(ContainerWriter w)
+    internal void WriteTo(ContainerWriter w)
     {
         _symbols.WriteTo(w);
         if (_allocs.Count > 0)
@@ -97,9 +96,9 @@ public sealed class ProvenanceReader
     public SymbolTable Symbols { get; }
 
     /// <summary>The allocation sites (one per distinct call-stack + type), long-indexed.</summary>
-    public Column<AllocationRecord> Allocations { get; }
+    internal Column<AllocationRecord> Allocations { get; }
 
-    public ProvenanceReader(SlabFile slab)
+    internal ProvenanceReader(SlabFile slab)
     {
         Symbols = SymbolTable.Read(slab);
         Allocations = slab.GetColumn<AllocationRecord>(SectionType.Allocations);

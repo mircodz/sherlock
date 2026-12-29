@@ -1,17 +1,16 @@
-using System.IO;
 using System.Linq;
 using Microsoft.Diagnostics.Runtime;
+using Sherlock.Storage;
 
 namespace Sherlock.Heap.Analysis;
 
 /// <summary>Builds the high-level <see cref="DumpInfo"/> summary.</summary>
-public sealed class DumpInspector(HeapDump dump)
+internal static class DumpInspector
 {
-    public DumpInfo Inspect()
+    public static DumpInfo Inspect(string dumpPath, ClrRuntime runtime)
     {
-        ClrRuntime runtime = dump.Runtime;
         ClrHeap heap = runtime.Heap;
-        IDataReader reader = dump.DataTarget.DataReader;
+        IDataReader reader = runtime.DataTarget.DataReader;
 
         ulong totalHeap = 0;
         int heapCount = 0;
@@ -24,15 +23,14 @@ public sealed class DumpInspector(HeapDump dump)
             }
         }
 
-        long fileSize = new FileInfo(dump.DumpPath).Length;
         int moduleCount = runtime.EnumerateModules().Count();
         int processId = reader.ProcessId;
 
         return new DumpInfo(
-            DumpPath: dump.DumpPath,
-            FileSizeBytes: fileSize,
-            ClrFlavor: dump.ClrInfo.Flavor.ToString(),
-            ClrVersion: dump.ClrInfo.Version.ToString(),
+            DumpPath: dumpPath,
+            FileSizeBytes: MappedFile.Stat(dumpPath).Length,
+            ClrFlavor: runtime.ClrInfo.Flavor.ToString(),
+            ClrVersion: runtime.ClrInfo.Version.ToString(),
             Architecture: reader.Architecture.ToString(),
             Platform: reader.TargetPlatform.ToString(),
             ProcessId: processId == 0 ? null : processId,

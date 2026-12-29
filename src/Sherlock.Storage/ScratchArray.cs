@@ -6,10 +6,10 @@ namespace Sherlock.Storage;
 
 /// <summary>
 /// A working array in a temporary file mapped for reading and writing, so a heap-sized array pages to disk instead of
-/// growing the process. It starts zeroed. The file is unlinked at once on Unix, so nothing is left behind even if the
-/// process dies, and deleted on close on Windows.
+/// growing the process. It starts zeroed, with its space on disk reserved, as <see cref="SlabBuilder.Map"/> does. The file
+/// is unlinked at once on Unix, so nothing is left behind even if the process dies, and deleted on close on Windows.
 /// </summary>
-public sealed unsafe class ScratchArray<T> : IDisposable where T : unmanaged
+internal sealed unsafe class ScratchArray<T> : IDisposable where T : unmanaged
 {
     private readonly FileStream _file;
     private readonly MemoryMappedFile _map;
@@ -22,10 +22,15 @@ public sealed unsafe class ScratchArray<T> : IDisposable where T : unmanaged
         Length = length;
         long bytes = Math.Max(checked(length * sizeof(T)), 1); // a mapping can't be empty
         string path = Path.Combine(directory, $".scratch-{Guid.NewGuid():N}");
-        _file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1,
-            OperatingSystem.IsWindows() ? FileOptions.DeleteOnClose : FileOptions.None);
-        MemoryMappedFile? map = null;
-        MemoryMappedViewAccessor? view = null;
+        _file = new FileStream(path, new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.ReadWrite,
+            Share = FileShare.None,
+            BufferSize = 0,
+            Options = OperatingSystem.IsWindows() ? FileOptions.DeleteOnClose : FileOptions.None,
+            PreallocationSize = bytes,
+        });
         try
         {
             if (!OperatingSystem.IsWindows())
@@ -33,18 +38,16 @@ public sealed unsafe class ScratchArray<T> : IDisposable where T : unmanaged
                 File.Delete(path);
             }
             _file.SetLength(bytes);
-            map = MemoryMappedFile.CreateFromFile(_file, null, bytes, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: true);
-            view = map.CreateViewAccessor(0, bytes, MemoryMappedFileAccess.ReadWrite);
+            _map = MemoryMappedFile.CreateFromFile(_file, null, bytes, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: true);
+            _view = _map.CreateViewAccessor(0, bytes, MemoryMappedFileAccess.ReadWrite);
             byte* pointer = null;
-            view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
-            _map = map;
-            _view = view;
+            _view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
             Pointer = (T*)pointer;
         }
         catch
         {
-            view?.Dispose();
-            map?.Dispose();
+            _view?.Dispose();
+            _map?.Dispose();
             _file.Dispose();
             throw;
         }
@@ -63,6 +66,7 @@ public sealed unsafe class ScratchArray<T> : IDisposable where T : unmanaged
         }
         _disposed = true;
         _view.SafeMemoryMappedViewHandle.ReleasePointer();
+        _view.SafeMemoryMappedViewHandle.Dispose(); // first, as disposing a view that's still mapped writes it to disk
         _view.Dispose();
         _map.Dispose();
         _file.Dispose();

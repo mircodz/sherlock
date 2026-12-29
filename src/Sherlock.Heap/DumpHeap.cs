@@ -7,8 +7,9 @@ using Sherlock.Storage;
 
 namespace Sherlock.Heap;
 
-/// <summary>A segment's object range, and the allocation contexts inside it, which the walk steps over.</summary>
-internal sealed record HeapSegment(ulong Start, ulong End, bool SkipContexts, ulong[] ContextStarts, ulong[] ContextEnds)
+/// <summary>A segment's object range, and the allocation contexts the walk steps over in it: none in large-object and
+/// frozen segments, as in ClrMD's walk.</summary>
+internal sealed record HeapSegment(ulong Start, ulong End, ulong[] ContextStarts, ulong[] ContextEnds)
 {
     public ulong Bytes => End - Start;
 }
@@ -40,11 +41,11 @@ internal sealed class DumpHeap : IDisposable
         ClrHeap heap = runtime.Heap;
         if (runtime.DataTarget.DataReader.PointerSize != 8)
         {
-            throw new NotSupportedException("Sherlock reads the heaps of 64-bit processes only.");
+            throw new DumpAnalysisException("Sherlock reads the heaps of 64-bit processes only.");
         }
         if (!heap.CanWalkHeap)
         {
-            throw new InvalidDataException("The dump was taken during a garbage collection, so its heap can't be walked.");
+            throw new DumpAnalysisException("The dump was taken during a garbage collection, so its heap can't be walked.");
         }
 
         // As in ClrMD's walk, a later context with the same start replaces an earlier one.
@@ -64,9 +65,9 @@ internal sealed class DumpHeap : IDisposable
             {
                 throw new InvalidDataException($"Heap segments at 0x{segments[^1].Start:x} and 0x{start:x} overlap.");
             }
-            int first = HeapWalk.LowerBound(starts, start), last = HeapWalk.LowerBound(starts, end);
-            bool skipContexts = segment.Kind is not (GCSegmentKind.Large or GCSegmentKind.Frozen);
-            segments.Add(new HeapSegment(start, end, skipContexts, starts[first..last], ends[first..last]));
+            int first = HeapWalk.LowerBound(starts, start);
+            int last = segment.Kind is GCSegmentKind.Large or GCSegmentKind.Frozen ? first : HeapWalk.LowerBound(starts, end);
+            segments.Add(new HeapSegment(start, end, starts[first..last], ends[first..last]));
         }
         return new DumpHeap(heap, DumpMemory.Open(dumpPath), [.. segments], new TypeTable(heap, runtime.DataTarget.DataReader));
     }

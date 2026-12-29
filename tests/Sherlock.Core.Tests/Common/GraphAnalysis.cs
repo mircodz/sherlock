@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using System.Threading;
 using Sherlock.Heap;
@@ -13,32 +12,18 @@ internal static class GraphAnalysis
     {
         using var tmp = new TempDir();
         using InboundIndex inbound = InboundIndex.Open(graph, tmp.File(), CancellationToken.None);
-        return RootAnalyzer.Find(graph, inbound, tmp.Path, address);
+        return RootAnalyzer.Find(graph, inbound, tmp.Path, address, CancellationToken.None);
     }
 
-    /// <summary>The graph's dominator tree; disposing it deletes its files.</summary>
+    /// <summary>The graph's dominator tree, copied into memory.</summary>
     public static DominatorTree Dominators(HeapGraph graph)
     {
-        var tmp = new TempDir();
-        try
-        {
-            using InboundIndex inbound = InboundIndex.Open(graph, tmp.File(), CancellationToken.None);
-            DominatorTree tree = DominatorAnalyzer.Compute(graph, inbound, tmp.File(), CancellationToken.None);
-            return new DominatorTree(graph, tree.Result, new Owner(tree, tmp));
-        }
-        catch
-        {
-            tmp.Dispose();
-            throw;
-        }
-    }
-
-    private sealed class Owner(IDisposable tree, IDisposable directory) : IDisposable
-    {
-        public void Dispose()
-        {
-            tree.Dispose();
-            directory.Dispose();
-        }
+        using var tmp = new TempDir();
+        using InboundIndex inbound = InboundIndex.Open(graph, tmp.File(), CancellationToken.None);
+        DominatorTree tree = DominatorAnalyzer.Compute(graph, inbound, tmp.File(), CancellationToken.None);
+        DominatorAnalyzer.DominatorResult mapped = tree.Result;
+        var result = new DominatorAnalyzer.DominatorResult(mapped.Idom.ToArray(), mapped.Retained.ToArray(), mapped.ChildOffsets.ToArray(), mapped.Children.ToArray());
+        tree.Dispose();
+        return new DominatorTree(graph, result);
     }
 }

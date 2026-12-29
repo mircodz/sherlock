@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace Sherlock.Heap;
 
-/// <summary>High-level summary of the dump and its runtime, for the <c>info</c> command.</summary>
+/// <summary>High-level summary of the dump and its runtime.</summary>
 public sealed record DumpInfo(
     string DumpPath,
     long FileSizeBytes,
@@ -17,7 +17,7 @@ public sealed record DumpInfo(
     int ThreadCount,
     int ModuleCount);
 
-/// <summary>Aggregated heap statistics for one managed type (the <c>dumpheap -stat</c> view).</summary>
+/// <summary>Objects of one type: how many, and their total shallow size.</summary>
 public sealed record HeapTypeStat(
     string TypeName,
     long Count,
@@ -32,13 +32,14 @@ public sealed record SizeBucket(
     long Count,
     ulong TotalBytes);
 
+/// <summary>One object. <c>Preview</c> is a string's text, escaped for display, or an array's length.</summary>
 public sealed record ObjectInstance(
     ulong Address,
     string TypeName,
     ulong Size,
     string? Preview);
 
-/// <summary>Top instances returned, plus totals over all matching objects (for "top K of N").</summary>
+/// <summary>The largest matching objects, and totals over every match.</summary>
 public sealed record InstanceListing(
     IReadOnlyList<ObjectInstance> Instances,
     long TotalMatched,
@@ -79,10 +80,12 @@ public sealed record ThreadInfo(
     string? State,
     IReadOnlyList<StackFrameInfo> StackTrace);
 
+/// <summary>A stack frame: its method's signature, or the runtime's name for a frame without a method.</summary>
 public sealed record StackFrameInfo(
     ulong InstructionPointer,
     string Description);
 
+/// <summary>A loaded module. <c>Name</c> is its path, or <c>&lt;dynamic&gt;</c> when it has none.</summary>
 public sealed record ModuleInfo(
     string Name,
     ulong ImageBase,
@@ -95,12 +98,14 @@ public sealed record HeapGenerations(ulong Gen0, ulong Gen1, ulong Gen2, ulong L
     public ulong Total => Gen0 + Gen1 + Gen2 + Large + Pinned + Frozen;
 }
 
+/// <summary>A segment or region of the GC heap. <c>Kind</c> names a ClrMD <c>GCSegmentKind</c>.</summary>
 public sealed record SegmentInfo(
     ulong Start,
     ulong End,
     ulong Length,
     string Kind);
 
+/// <summary>An exception object. <c>ThreadId</c> is the managed thread it's being thrown on, if any.</summary>
 public sealed record ExceptionInfo(
     ulong Address,
     string TypeName,
@@ -108,14 +113,15 @@ public sealed record ExceptionInfo(
     int StackFrameCount,
     int? ThreadId);
 
-/// <summary>A group of identical string values wasting memory through duplication.</summary>
+/// <summary>Copies of one string. <c>Value</c> holds at most its first 65,536 characters, and <c>WastedBytes</c> is what
+/// every copy but one takes up.</summary>
 public sealed record DuplicateString(
     string Value,
     long Count,
     ulong TotalSize,
     ulong WastedBytes);
 
-/// <summary>Finalizable objects of one type still awaiting finalization.</summary>
+/// <summary>Objects of one type still registered for finalization.</summary>
 public sealed record FinalizableTypeStat(
     string TypeName,
     long Count,
@@ -139,7 +145,7 @@ public sealed record EventSubscription(
     int SubscriberCount,
     IReadOnlyList<HandlerTarget> Targets);
 
-/// <summary>One path from a GC root to a target object, found by <c>gcroot</c>.</summary>
+/// <summary>A GC root that reaches an object, and a shortest path of references to it, both ends included.</summary>
 public sealed record GcRootPath(
     GcRootInfo Root,
     IReadOnlyList<GcRootNode> Path);

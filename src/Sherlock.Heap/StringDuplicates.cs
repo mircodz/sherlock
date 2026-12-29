@@ -50,25 +50,18 @@ internal static unsafe class StringDuplicates
     // Each worker hashes into a local batch and copies it into the next free records; returns how many there are.
     private static long Hash(DumpHeap heap, ScratchArray<Record> records, CancellationToken cancellationToken)
     {
-        HeapSegment[] largestFirst = [.. heap.Segments.OrderByDescending(s => s.Bytes)];
         long written = 0;
-        int next = -1;
-        HeapWalk.Run(Environment.ProcessorCount, (_, stop) =>
+        HashSink[] sinks = HeapWalk.WalkAll(heap, () => new HashSink(records, n => Interlocked.Add(ref written, n) - n), cancellationToken);
+        for (int w = 0; w < sinks.Length; w++)
         {
-            var sink = new HashSink(records, new Record[Batch], n => Interlocked.Add(ref written, n) - n);
-            var types = new TypeCache(heap.Types);
-            using var cursor = new DumpCursor(heap.Memory);
-            for (int i; (i = Interlocked.Increment(ref next)) < largestFirst.Length;)
-            {
-                HeapWalk.Walk(largestFirst[i], cursor, largestFirst[i].Start, ulong.MaxValue, types, ref sink, stop);
-            }
-            sink.Flush();
-        }, cancellationToken);
+            sinks[w].Flush(); // the last batch, partly filled
+        }
         return written;
     }
 
-    private struct HashSink(ScratchArray<Record> records, Record[] batch, Func<int, long> reserve) : IObjectSink
+    private struct HashSink(ScratchArray<Record> records, Func<int, long> reserve) : IObjectSink
     {
+        private readonly Record[] _batch = new Record[Batch];
         private int _count;
 
         public void Object(ulong address, ulong size, HeapType type, DumpCursor cursor)
@@ -90,14 +83,14 @@ internal static unsafe class StringDuplicates
                 return;
             }
             UInt128 hash = XxHash128.HashToUInt128(new ReadOnlySpan<byte>(bytes + 12, (int)length));
-            batch[_count++] = new Record((ulong)(hash >> 64), (ulong)hash, address, size);
-            if (_count == batch.Length)
+            _batch[_count++] = new Record((ulong)(hash >> 64), (ulong)hash, address, size);
+            if (_count == Batch)
             {
                 Flush();
             }
         }
 
-        public void Free(ulong size)
+        public readonly void Free(ulong size)
         {
         }
 
@@ -112,7 +105,7 @@ internal static unsafe class StringDuplicates
             {
                 throw new InvalidDataException($"The heap holds more strings than its histogram counts ({records.Length:N0}).");
             }
-            batch.AsSpan(0, _count).CopyTo(new Span<Record>(records.Pointer + at, _count));
+            _batch.AsSpan(0, _count).CopyTo(new Span<Record>(records.Pointer + at, _count));
             _count = 0;
         }
     }

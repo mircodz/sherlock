@@ -12,7 +12,7 @@ namespace Sherlock.Heap.Analysis;
 /// nearest common ancestor of the object's DFS parent and its semidominator (semi-NCA). Working arrays, indexed by
 /// DFS preorder number, are scratch files beside the result, so memory stays bounded however large the heap.
 /// </summary>
-public sealed unsafe class DominatorAnalyzer(HeapDump dump)
+internal static unsafe class DominatorAnalyzer
 {
     /// <summary>
     /// Dominator columns by graph node: object ids, then the synthetic root at <see cref="HeapGraph.Root"/>.
@@ -22,7 +22,7 @@ public sealed unsafe class DominatorAnalyzer(HeapDump dump)
     /// </summary>
     public readonly record struct DominatorResult(ReadOnlyMemory<int> Idom, ReadOnlyMemory<ulong> Retained, ReadOnlyMemory<long> ChildOffsets, ReadOnlyMemory<int> Children);
 
-    public DominatorTree Build(CancellationToken cancellationToken = default)
+    public static DominatorTree Build(HeapDump dump, CancellationToken cancellationToken)
     {
         HeapGraph graph = dump.GetHeapGraph(cancellationToken);
         string path = Path.Combine(dump.CacheDirectory, "dominators.slab");
@@ -30,7 +30,7 @@ public sealed unsafe class DominatorAnalyzer(HeapDump dump)
     }
 
     /// <summary>Writes the dominator tree of <paramref name="graph"/> to <paramref name="path"/> and opens it.</summary>
-    internal static DominatorTree Compute(HeapGraph graph, InboundIndex inbound, string path, CancellationToken cancellationToken)
+    public static DominatorTree Compute(HeapGraph graph, InboundIndex inbound, string path, CancellationToken cancellationToken)
     {
         Write(graph, inbound, path, cancellationToken);
         return DominatorTreeStore.Load(path, graph) ?? throw new InvalidDataException($"The dominator tree written to '{path}' doesn't match its graph.");

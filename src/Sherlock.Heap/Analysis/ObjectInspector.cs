@@ -2,13 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Text;
 using Microsoft.Diagnostics.Runtime;
 
 namespace Sherlock.Heap.Analysis;
 
 /// <summary>Reads object previews and immediate children without walking the object graph.</summary>
-public sealed class ObjectInspector(HeapDump dump)
+internal sealed class ObjectInspector(ClrRuntime runtime)
 {
     private const int StringPreviewLength = 256;
     private const int MaxElements = 100;
@@ -66,7 +65,11 @@ public sealed class ObjectInspector(HeapDump dump)
     public InspectionPage InspectChildren(ObjectValue value, int startIndex = 0, int count = 64, bool raw = false)
     {
         ArgumentNullException.ThrowIfNull(value);
-        ValidatePage(startIndex, count);
+        ArgumentOutOfRangeException.ThrowIfNegative(startIndex);
+        if (count is < 1 or > MaxPageSize)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), count, $"Page size must be between 1 and {MaxPageSize}.");
+        }
         if (!value.CanExpand)
         {
             return new InspectionPage([], 0, startIndex);
@@ -78,7 +81,7 @@ public sealed class ObjectInspector(HeapDump dump)
 
         if (value.Kind == ObjectValueKind.Struct)
         {
-            ClrType? type = value.MethodTable is { } methodTable ? dump.Runtime.GetTypeByMethodTable(methodTable) : null;
+            ClrType? type = value.MethodTable is { } methodTable ? runtime.GetTypeByMethodTable(methodTable) : null;
             if (type is null || !type.IsValueType)
             {
                 throw new DumpAnalysisException($"Cannot expand {value.Name} at 0x{address:x}: its struct type is unavailable.");
@@ -102,19 +105,10 @@ public sealed class ObjectInspector(HeapDump dump)
         return ReadFields(address, obj.Type, interior: false, startIndex, count);
     }
 
-    internal static void ValidatePage(int startIndex, int count)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(startIndex);
-        if (count < 1 || count > MaxPageSize)
-        {
-            throw new ArgumentOutOfRangeException(nameof(count), count, $"Page size must be between 1 and {MaxPageSize}.");
-        }
-    }
-
     private ClrObject GetObject(ulong address)
     {
-        ClrObject obj = dump.Runtime.Heap.GetObject(address);
-        if (!obj.IsValid || obj.Type is null || obj.IsFree || dump.Runtime.Heap.GetSegmentByAddress(address) is null)
+        ClrObject obj = runtime.Heap.GetObject(address);
+        if (!obj.IsValid || obj.Type is null || obj.IsFree || runtime.Heap.GetSegmentByAddress(address) is null)
         {
             throw new DumpAnalysisException($"0x{address:x} is not a valid managed object address.");
         }
@@ -142,12 +136,12 @@ public sealed class ObjectInspector(HeapDump dump)
         ClrInstanceField? itemsField = type.GetFieldByName("_items");
         ClrInstanceField? sizeField = type.GetFieldByName("_size");
         if (itemsField is null || sizeField is null ||
-            !dump.DataTarget.DataReader.ReadPointer(itemsField.GetAddress(obj.Address), out ulong itemsAddress) ||
-            !dump.DataTarget.DataReader.Read(sizeField.GetAddress(obj.Address), out int size))
+            !runtime.DataTarget.DataReader.ReadPointer(itemsField.GetAddress(obj.Address), out ulong itemsAddress) ||
+            !runtime.DataTarget.DataReader.Read(sizeField.GetAddress(obj.Address), out int size))
         {
             return false;
         }
-        ClrObject items = dump.Runtime.Heap.GetObject(itemsAddress);
+        ClrObject items = runtime.Heap.GetObject(itemsAddress);
         if (!items.IsValid || items.Type?.IsArray != true)
         {
             return false;
@@ -272,7 +266,7 @@ public sealed class ObjectInspector(HeapDump dump)
         return new ObjectValue(name, typeName, text, kind);
     }
 
-    private ObjectValue ReadReference(string name, ClrObject obj, string typeName)
+    private static ObjectValue ReadReference(string name, ClrObject obj, string typeName)
     {
         typeName = obj.Type?.Name ?? typeName;
         if (obj.Type?.IsString == true)
@@ -298,7 +292,7 @@ public sealed class ObjectInspector(HeapDump dump)
 
     private T Read<T>(ulong address) where T : unmanaged
     {
-        if (!dump.DataTarget.DataReader.Read(address, out T value))
+        if (!runtime.DataTarget.DataReader.Read(address, out T value))
         {
             throw new InvalidDataException($"Cannot read memory at 0x{address:x}.");
         }
@@ -307,7 +301,7 @@ public sealed class ObjectInspector(HeapDump dump)
 
     private ulong ReadPointer(ulong address)
     {
-        if (!dump.DataTarget.DataReader.ReadPointer(address, out ulong value))
+        if (!runtime.DataTarget.DataReader.ReadPointer(address, out ulong value))
         {
             throw new InvalidDataException($"Cannot read pointer at 0x{address:x}.");
         }
@@ -318,7 +312,7 @@ public sealed class ObjectInspector(HeapDump dump)
         new(name, typeName, $"<unreadable: {ex.GetType().Name}>", ObjectValueKind.Unreadable);
 
     // ClrMD is a best-effort read boundary; lifetime, cancellation and resource failures must still surface.
-    internal static bool IsReadError(Exception ex) =>
+    public static bool IsReadError(Exception ex) =>
         ex is not (ObjectDisposedException or OperationCanceledException or OutOfMemoryException) &&
         ex is (IOException or InvalidDataException or InvalidOperationException or ArgumentException or ClrDiagnosticsException or DumpAnalysisException);
 

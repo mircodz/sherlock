@@ -13,7 +13,7 @@ namespace Sherlock.Heap;
 /// </summary>
 internal sealed unsafe class InboundIndex : IDisposable
 {
-    internal const uint Version = 1;
+    public const uint Version = 1;
 
     private readonly SlabFile _slab;
     private readonly long* _offsets;

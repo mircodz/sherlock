@@ -1,11 +1,12 @@
 using System;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using Microsoft.Win32.SafeHandles;
 
 namespace Sherlock.Storage;
 
 /// <summary>A read-only mapping of a whole file. Pointers and spans into it are valid until disposal.</summary>
-public sealed unsafe class MappedFile : IDisposable
+internal sealed unsafe class MappedFile : IDisposable
 {
     private readonly MemoryMappedFile _file;
     private readonly MemoryMappedViewAccessor _view;
@@ -22,9 +23,17 @@ public sealed unsafe class MappedFile : IDisposable
         Length = length;
     }
 
+    /// <summary>The size of a file and when it was last written, or those of its target when it's a symbolic link, unlike
+    /// with <see cref="FileInfo"/>.</summary>
+    public static (long Length, DateTime Written) Stat(string path)
+    {
+        using SafeFileHandle file = File.OpenHandle(path);
+        return (RandomAccess.GetLength(file), File.GetLastWriteTimeUtc(file));
+    }
+
     public static MappedFile Open(string path)
     {
-        long length = new FileInfo(path).Length;
+        long length = Stat(path).Length;
         if (length == 0)
         {
             throw new InvalidDataException($"file '{path}' is empty");

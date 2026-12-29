@@ -4,21 +4,37 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1573;CS1591</NoWarn>
+    <DebugType>embedded</DebugType>
+
+    <Authors>Mirco De Zorzi</Authors>
+    <Description>Fast analysis of the managed heap in .NET memory dumps: what fills it, what keeps objects alive, and how much they retain.</Description>
+    <PackageTags>dotnet;dump;heap;memory;profiling;diagnostics;clrmd</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/mircodz/sherlock</PackageProjectUrl>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sherlock.Core" />
+    <InternalsVisibleTo Include="Sherlock.Core.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Diagnostics.Runtime" />
     <PackageReference Include="System.IO.Hashing" />
   </ItemGroup>
 
+  <!-- Ships inside this package rather than as its own. -->
   <ItemGroup>
-    <!-- For Once<T>, which Snapshot uses to cache the heap doctor's findings. -->
-    <InternalsVisibleTo Include="Sherlock.Core" />
-    <InternalsVisibleTo Include="Sherlock.Core.Tests" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <ProjectReference Include="..\Sherlock.Storage\Sherlock.Storage.csproj" />
+    <ProjectReference Include="..\Sherlock.Storage\Sherlock.Storage.csproj" PrivateAssets="all" />
+    <BuildOutputInPackage Include="$(OutputPath)Sherlock.Storage.dll" />
   </ItemGroup>
 
 </Project>

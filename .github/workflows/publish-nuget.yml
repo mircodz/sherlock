@@ -67,14 +67,16 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Download package
+      - name: Download packages
         uses: actions/download-artifact@v4
         with:
-          name: sherlock-tools-nupkg
+          pattern: sherlock-*-nupkg
+          merge-multiple: true
           path: ${{ env.OUT_DIR }}
 
-      - name: Verify package
+      - name: Verify packages
         run: |
+          test -f "$OUT_DIR/Sherlock.Heap.$VERSION.nupkg"
           test -f "$OUT_DIR/sherlock-tools.$VERSION.nupkg"
           dotnet tool install --tool-path artifacts/tool \
             --add-source "$OUT_DIR" \

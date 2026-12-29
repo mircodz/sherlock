@@ -3,27 +3,27 @@ using System.Runtime.InteropServices;
 
 namespace Sherlock.Storage;
 
-// The symbol records of storage/symbols.hpp, shared by allocation profiles and heap graphs.
+// Field for field, the records of the native storage/symbols.hpp. Heap graphs use only StringRef and TypeRecord.
 
-/// <summary>A slice of the Strings section. Mirrors the native <c>StringRef</c>.</summary>
+/// <summary>A slice of the Strings section.</summary>
 [StructLayout(LayoutKind.Sequential)]
-public struct StringRef
+internal struct StringRef
 {
     public uint Offset;
     public uint Length;
 }
 
-/// <summary>A module: its version id and file name. Mirrors the native <c>ModuleRecord</c>.</summary>
+/// <summary>A module: its version id and file name.</summary>
 [StructLayout(LayoutKind.Sequential)]
-public struct ModuleRecord
+internal struct ModuleRecord
 {
     public Guid Mvid;
     public StringRef Name;
 }
 
-/// <summary>A method by identity (module and token) with its name parts. Mirrors the native <c>MethodRecord</c>.</summary>
+/// <summary>A method by identity (module and token) with its name parts.</summary>
 [StructLayout(LayoutKind.Sequential)]
-public struct MethodRecord
+internal struct MethodRecord
 {
     public uint Module;
     public uint Token;
@@ -38,16 +38,16 @@ public struct MethodRecord
     public StringRef Problem;
 }
 
-/// <summary>An allocated type's name. Mirrors the native <c>TypeRecord</c>.</summary>
+/// <summary>A type's name.</summary>
 [StructLayout(LayoutKind.Sequential)]
-public struct TypeRecord
+internal struct TypeRecord
 {
     public StringRef Name;
 }
 
-/// <summary>A stack: a slice of the StackFrames pool of method indices. Mirrors the native <c>StackRecord</c>.</summary>
+/// <summary>A stack: a slice of the StackFrames pool of method indices.</summary>
 [StructLayout(LayoutKind.Sequential)]
-public struct StackRecord
+internal struct StackRecord
 {
     public uint FirstFrame;
     public uint FrameCount;

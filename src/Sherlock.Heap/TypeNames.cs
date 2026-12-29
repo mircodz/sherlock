@@ -80,18 +80,12 @@ public static class TypeNames
                     result.Append('>');
                     index++;
                     break;
-                case '<':
-                    // Compiler-generated identifier such as "<>c" or "<Main>d__0": copy through its closing '>'.
-                    int close = name.IndexOf('>', index);
+                case '<' or '[':
+                    // The start of a compiler-generated identifier ("<>c", "<Main>d__0") or an array's rank: copied as it is.
+                    int close = name.IndexOf(c == '<' ? '>' : ']', index);
                     int end = close < 0 ? name.Length : close + 1;
                     result.Append(name, index, end - index);
                     index = end;
-                    break;
-                case '[':
-                    int bracket = name.IndexOf(']', index);
-                    int stop = bracket < 0 ? name.Length : bracket + 1;
-                    result.Append(name, index, stop - index);
-                    index = stop;
                     break;
                 default:
                     result.Append(c);

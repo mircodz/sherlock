@@ -42,12 +42,19 @@ public class ContainerTests : IDisposable
         return path;
     }
 
+    private byte[] Bytes(ContainerWriter writer)
+    {
+        string path = _tmp.File();
+        writer.Save(path);
+        return File.ReadAllBytes(path);
+    }
+
     [Fact]
     public void WriterProducesGoldenBytes()
     {
         var w = new ContainerWriter(SlabKind.Profile, 7);
         w.AddBytes(SectionType.Strings, [1, 2, 3, 4]);
-        Assert.Equal(GoldenBytes(), w.ToArray());
+        Assert.Equal(GoldenBytes(), Bytes(w));
     }
 
     [Fact]
@@ -70,7 +77,7 @@ public class ContainerTests : IDisposable
     public void RoundTripsARecordSection()
     {
         var w = new ContainerWriter(SlabKind.Profile, 1);
-        w.AddRecords(SectionType.Allocations, new[] { new Rec { A = 1, B = 2 }, new Rec { A = 3, B = 4 } });
+        w.AddRecords<Rec>(SectionType.Allocations, [new Rec { A = 1, B = 2 }, new Rec { A = 3, B = 4 }]);
 
         using var r = _tmp.WriteSlab(w, SlabKind.Profile, 1);
         Column<Rec> got = r.GetColumn<Rec>(SectionType.Allocations);
@@ -80,20 +87,10 @@ public class ContainerTests : IDisposable
     }
 
     [Fact]
-    public void WritesOneSectionFromSeveralParts()
-    {
-        var w = new ContainerWriter(SlabKind.Graph, 1);
-        w.AddMemory<int>(SectionType.GraphEdges, [new[] { 1, 2 }, Array.Empty<int>(), new[] { 3, 4, 5 }]);
-
-        using var r = _tmp.WriteSlab(w, SlabKind.Graph, 1);
-        Assert.Equal(new[] { 1, 2, 3, 4, 5 }, r.GetColumn<int>(SectionType.GraphEdges).AsMemory().ToArray());
-    }
-
-    [Fact]
     public void GetColumnRejectsAnotherRecordSize()
     {
         var w = new ContainerWriter(SlabKind.Profile, 1);
-        w.AddRecords(SectionType.ObjectAddresses, new uint[] { 0 });
+        w.AddRecords<uint>(SectionType.ObjectAddresses, [0]);
         using var r = _tmp.WriteSlab(w, SlabKind.Profile, 1);
         Assert.Throws<InvalidDataException>(() => r.GetColumn<Rec>(SectionType.ObjectAddresses));
     }
@@ -109,7 +106,7 @@ public class ContainerTests : IDisposable
     [Fact]
     public void AnEmptyContainerIsJustTheHeader()
     {
-        Assert.Equal(ContainerFormat.HeaderSize, new ContainerWriter(SlabKind.Profile, 1).ToArray().Length);
+        Assert.Equal(ContainerFormat.HeaderSize, Bytes(new ContainerWriter(SlabKind.Profile, 1)).Length);
     }
 
     [Fact]
@@ -118,7 +115,7 @@ public class ContainerTests : IDisposable
         var w = new ContainerWriter(SlabKind.Profile, 1);
         w.AddBytes(SectionType.Strings, [1, 2, 3]);
         w.AddBytes(SectionType.Types, [4, 5, 6]);
-        byte[] bytes = w.ToArray();
+        byte[] bytes = Bytes(w);
 
         Assert.Equal(ContainerFormat.Alignment, BitConverter.ToInt64(bytes, 16 + 8));
         Assert.Equal(2 * ContainerFormat.Alignment, BitConverter.ToInt64(bytes, 16 + 24 + 8));
@@ -189,7 +186,7 @@ public class ContainerTests : IDisposable
         var w = new ContainerWriter(SlabKind.Profile, 7);
         w.AddBytes(SectionType.Strings, [1]);
         w.AddBytes(SectionType.Types, [2]);
-        byte[] bytes = w.ToArray();
+        byte[] bytes = Bytes(w);
         BitConverter.TryWriteBytes(bytes.AsSpan(16 + 24), (uint)SectionType.Strings);
 
         Assert.Contains("twice", Assert.Throws<InvalidDataException>(() => SlabFile.Open(Write(bytes), SlabKind.Profile, 7)).Message);
@@ -201,7 +198,7 @@ public class ContainerTests : IDisposable
         var w = new ContainerWriter(SlabKind.Profile, 7);
         w.AddBytes(SectionType.Strings, new byte[5000]);
         w.AddBytes(SectionType.Types, [2]);
-        byte[] bytes = w.ToArray();
+        byte[] bytes = Bytes(w);
         BitConverter.TryWriteBytes(bytes.AsSpan(16 + 24 + 8), (ulong)ContainerFormat.Alignment); // Types starts inside Strings
 
         Assert.Contains("overlap", Assert.Throws<InvalidDataException>(() => SlabFile.Open(Write(bytes), SlabKind.Profile, 7)).Message);
@@ -213,7 +210,7 @@ public class ContainerTests : IDisposable
         string path = _tmp.File();
         File.WriteAllText(path, "old");
         var writer = new ContainerWriter(SlabKind.Graph, 1);
-        writer.AddRecords(SectionType.GraphSizes, new uint[] { 1, 2, 3 });
+        writer.AddRecords<uint>(SectionType.GraphSizes, [1, 2, 3]);
 
         writer.Save(path);
 

@@ -5,18 +5,13 @@ using Microsoft.Diagnostics.Runtime;
 namespace Sherlock.Heap.Analysis;
 
 /// <summary>Enumerates managed threads and their call stacks.</summary>
-public sealed class ThreadAnalyzer(HeapDump dump)
+internal static class ThreadAnalyzer
 {
-    public IReadOnlyList<ThreadInfo> GetThreads(bool includeStacks = true)
+    public static IReadOnlyList<ThreadInfo> GetThreads(ClrRuntime runtime)
     {
         var result = new List<ThreadInfo>();
-
-        foreach (ClrThread thread in dump.Runtime.Threads)
+        foreach (ClrThread thread in runtime.Threads)
         {
-            var frames = includeStacks
-                ? ReadStack(thread)
-                : [];
-
             result.Add(new ThreadInfo(
                 ManagedThreadId: thread.ManagedThreadId,
                 OsThreadId: thread.OSThreadId,
@@ -24,9 +19,8 @@ public sealed class ThreadAnalyzer(HeapDump dump)
                 IsGcThread: thread.IsGc,
                 IsFinalizer: thread.IsFinalizer,
                 State: FormatState(thread.State),
-                StackTrace: frames));
+                StackTrace: ReadStack(thread)));
         }
-
         return result;
     }
 
